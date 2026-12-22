@@ -61,6 +61,8 @@ export const WRITE_RULES = [
   ['#d-del-sel', 'dns'],
   ['#d-ttl-sel', 'dns'],
   ['#d-import-run', 'dns'],
+  ['#d-dnssec-enable', 'dns'],
+  ['#d-dnssec-disable', 'dns'],
 
   // ---- Workers（含路由、密钥、Cron、明文变量、版本回滚）----
   ['#w-new', 'workers'],

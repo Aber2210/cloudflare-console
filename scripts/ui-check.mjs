@@ -1715,6 +1715,49 @@ try {
     else if (!/解析出 1 条记录/.test(dnsTools.out)) errors.push(`DNS 解析预览没有结果（${dnsTools.out}）`);
     else console.log('DNSTools 解析可用: 正常');
 
+    // ===== DNSSEC 管理：未启用 → 启用（确认）→ 界面显示 DS 且接口读回 active → 禁用 → 读回 disabled =====
+    {
+      const dnssecFlow = await evaluate(`(async () => {
+        const waitFor = async (fn, ms = 5000) => {
+          for (let i = 0; i < ms / 150; i++) {
+            const v = fn();
+            if (v) return v;
+            await new Promise((r) => setTimeout(r, 150));
+          }
+          return null;
+        };
+        const card = await waitFor(() => document.getElementById('d-dnssec'));
+        if (!card) return { err: 'no-dnssec-card' };
+        const en = document.getElementById('d-dnssec-enable');
+        if (!en) return { err: 'not-disabled-initially' };
+        en.click();
+        const ok1 = await waitFor(() => document.querySelector('[data-modal-ok]'));
+        if (!ok1) return { err: 'no-confirm-enable' };
+        ok1.click();
+        const disableBtn = await waitFor(() => document.getElementById('d-dnssec-disable'));
+        if (!disableBtn) return { err: 'not-active-after-enable' };
+        const dsShown = /IN DS/.test((document.getElementById('d-dnssec-ds') || {}).textContent || '');
+        const t = localStorage.getItem('cf_token');
+        const acc = (await (await fetch('/api/accounts', { headers: { Authorization: 'Bearer ' + t } })).json()).accounts[0];
+        const z = 'c'.repeat(32);
+        const r1 = await (await fetch('/api/cf/' + acc.id + '/zones/' + z + '/dnssec', { headers: { Authorization: 'Bearer ' + t } })).json();
+        disableBtn.click();
+        const ok2 = await waitFor(() => document.querySelector('[data-modal-ok]'));
+        if (!ok2) return { err: 'no-confirm-disable' };
+        ok2.click();
+        const back = await waitFor(() => document.getElementById('d-dnssec-enable'));
+        const r2 = await (await fetch('/api/cf/' + acc.id + '/zones/' + z + '/dnssec', { headers: { Authorization: 'Bearer ' + t } })).json();
+        return { dsShown, api1: r1.result && r1.result.status, api2: r2.result && r2.result.status, back: !!back };
+      })()`);
+      console.log('DNSSEC 管理:', JSON.stringify(dnssecFlow));
+      if (dnssecFlow.err) errors.push(`DNSSEC 流程中断（${dnssecFlow.err}）`);
+      else if (!dnssecFlow.dsShown) errors.push('启用 DNSSEC 后界面没有显示 DS 记录');
+      else if (dnssecFlow.api1 !== 'active') errors.push(`启用后接口状态不对（${dnssecFlow.api1}）`);
+      else if (!dnssecFlow.back || dnssecFlow.api2 !== 'disabled') {
+        errors.push(`禁用后界面/接口状态不对（back=${dnssecFlow.back}, api=${dnssecFlow.api2}）`);
+      } else console.log('DNSSEC 管理: 正常');
+    }
+
     // ===== DNS 筛选：类型 / 名称（都走服务端查询参数）=====
     {
       // 注意：每次筛选都会整页重渲染，旧的 DOM 句柄随即脱离文档——赋值要用**重新查到**的元素，

@@ -22,6 +22,7 @@ const ALLOW_TOKEN_MGMT = process.env.ALLOW_TOKEN_MGMT === '1';
 const WRITE_AREA_RULES = [
   ['dns', /^\/cf\/[\w-]+\/zones\/[a-f0-9]{32}\/dns_records(\/|$)/i],
   ['dns', /^\/cf\/[\w-]+\/zones\/[a-f0-9]{32}\/dns_records\/batch$/i],
+  ['dns', /^\/cf\/[\w-]+\/zones\/[a-f0-9]{32}\/dnssec(\/|$)/i],
   ['cache', /^\/cf\/[\w-]+\/zones\/[a-f0-9]{32}\/(purge_cache|cache_rules|page_rules)(\/|$)/i],
   ['workers', /^\/cf\/[\w-]+\/accounts\/[a-f0-9]{32}\/workers(\/|$)/i],
   // 域名级 Worker 路由（/zones/:id/workers/routes）也算 workers 区域：

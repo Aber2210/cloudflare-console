@@ -27,6 +27,24 @@ const dnsOf = (zid) => {
   return DNS.get(zid);
 };
 
+// DNSSEC：状态化（启用/禁用后 GET 要读回真实状态，否则界面"切了也没变"验不出来）
+const DNSSEC = new Map();
+const dnssecOf = (zid) => {
+  if (!DNSSEC.has(zid)) {
+    const zname = (zoneById(zid) || {}).name || 'example.com';
+    const digest = 'ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789';
+    DNSSEC.set(zid, {
+      status: 'disabled',
+      algorithm: '13', digest_algorithm: '2', digest_type: '2', digest,
+      ds: `${zname}. IN DS 2371 13 2 ${digest}`,
+      flags: 257, key_tag: 2371, key_type: 'ECDSAP256SHA256',
+      dnssec_multi_signer: false, dnssec_presigned: false, dnssec_use_nsec3: false,
+      modified_on: '2026-10-01T00:00:00Z',
+    });
+  }
+  return DNSSEC.get(zid);
+};
+
 // Worker 的定时触发器：GET 要能读到、PUT 要能改，否则界面永远显示"未配置"
 const SCHEDULES = new Map([['demo-worker', [{ cron: '*/5 * * * *' }]]]);
 
@@ -225,6 +243,7 @@ const server = http.createServer((req, res) => {
     [new RegExp(`^/client/v4/zones/${Z32}/dns_records$`), ['GET', 'POST']],
     [new RegExp(`^/client/v4/zones/${Z32}/dns_records/batch$`), ['POST']],
     [new RegExp(`^/client/v4/zones/${Z32}/dns_records/[^/]+$`), ['GET', 'PATCH', 'PUT', 'DELETE']],
+    [new RegExp(`^/client/v4/zones/${Z32}/dnssec$`), ['GET', 'PATCH', 'DELETE']],
     [new RegExp(`^/client/v4/zones/${Z32}/pagerules$`), ['GET', 'POST']],
     [new RegExp(`^/client/v4/zones/${Z32}/pagerules/[^/]+$`), ['GET', 'PUT', 'PATCH', 'DELETE']],
     [new RegExp(`^/client/v4/zones/${Z32}/email/routing/rules$`), ['GET', 'POST']],
@@ -351,6 +370,31 @@ const server = http.createServer((req, res) => {
       success: true,
       result: [{ id: 'pack1', status: 'active', certificates: [{ expires_on: in20Days }] }],
     });
+  }
+  // DNSSEC：状态化（启用/禁用后 GET 要读回），写守卫/写区域与 UI 检查依赖
+  if (/\/zones\/[a-f0-9]{32}\/dnssec$/.test(url.pathname)) {
+    const zid = url.pathname.split('/')[4];
+    if (req.method === 'GET') return send(200, { success: true, result: dnssecOf(zid) });
+    if (req.method === 'DELETE') {
+      const st = dnssecOf(zid);
+      st.status = 'disabled';
+      st.modified_on = new Date().toISOString();
+      return send(200, { success: true, result: {} });
+    }
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      let body = {};
+      try { body = JSON.parse(raw || '{}'); } catch { /* 下面按非法处理 */ }
+      if (!['active', 'disabled'].includes(body.status)) {
+        return send(400, { success: false, errors: [{ code: 1004, message: 'invalid dnssec status' }] });
+      }
+      const st = dnssecOf(zid);
+      st.status = body.status;
+      st.modified_on = new Date().toISOString();
+      return send(200, { success: true, result: st });
+    });
+    return;
   }
   // DNS 记录必须状态化：批量删除之后要能读回"确实少了那几条"，
   // 否则界面上的"删除成功"和"列表没变"可以同时成立（这正是要抓的假成功）。

@@ -260,6 +260,36 @@ export async function run() {
     check('未授予 pages 时建项目被拒，且指明属于哪个区域',
       pgDenied.status === 403 && /pages/.test(pgDeniedBody.error || ''),
       `${pgDenied.status} ${pgDeniedBody.error}`);
+
+    // DNSSEC 归入 dns 写区域：查看状态、启用/禁用（读回真实状态，不是只回 200）
+    const dnssecUrl = `${base}/api/cf/${accId}/zones/${Z1}/dnssec`;
+    await setAreas(['dns']);
+    const ds0 = await (await fetch(dnssecUrl, { headers: ed })).json();
+    check('DNSSEC 初始状态可读（未启用，含 DS 记录）',
+      ds0.success === true && ds0.result && ds0.result.status === 'disabled'
+        && typeof ds0.result.ds === 'string' && ds0.result.ds.includes('IN DS'),
+      JSON.stringify(ds0).slice(0, 160));
+    const dsOn = await fetch(dnssecUrl, {
+      method: 'PATCH', headers: ed, body: JSON.stringify({ status: 'active' }),
+    });
+    const dsOnBody = await dsOn.json();
+    const ds1 = await (await fetch(dnssecUrl, { headers: ed })).json();
+    check('授予 dns 区域后可启用 DNSSEC，且状态真实读回 active',
+      dsOn.status === 200 && dsOnBody.result?.status === 'active'
+        && ds1.result?.status === 'active' && !!ds1.result.digest_algorithm,
+      `${dsOn.status} ${JSON.stringify(ds1.result).slice(0, 120)}`);
+    await setAreas(['cache']);
+    const dsDenied = await fetch(dnssecUrl, {
+      method: 'PATCH', headers: ed, body: JSON.stringify({ status: 'disabled' }),
+    });
+    check('未授予 dns 区域时 DNSSEC 写入被拒（403）', dsDenied.status === 403, String(dsDenied.status));
+    await setAreas(['dns']);
+    const dsOff = await fetch(dnssecUrl, {
+      method: 'PATCH', headers: ed, body: JSON.stringify({ status: 'disabled' }),
+    });
+    const ds2 = await (await fetch(dnssecUrl, { headers: ed })).json();
+    check('禁用 DNSSEC 后读回 disabled',
+      dsOff.status === 200 && ds2.result?.status === 'disabled', `${dsOff.status} ${ds2.result?.status}`);
   }
 
 

@@ -5,6 +5,8 @@ import http from 'node:http';
 const ACCOUNT_ID = 'a'.repeat(32);
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0x10, 0x20]);
 const seen = [];
+// DNSSEC 状态（按 zone id）：启用/禁用后要能读回
+const DNSSEC = new Map();
 
 const stub = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://stub');
@@ -226,6 +228,41 @@ const stub = http.createServer((req, res) => {
       result: [{ id: 'rec1', type: 'A', name: 'www.example.com', content: '203.0.113.7', ttl: 1, proxied: true }],
       result_info: { page: 1, per_page: 100, total_pages: 1, total_count: 1 },
     });
+  }
+  // ---- DNSSEC（状态化：启用/禁用后读回）----
+  if (/^\/client\/v4\/zones\/[a-f0-9]{32}\/dnssec$/.test(url.pathname)) {
+    const zid = url.pathname.split('/')[4];
+    if (!DNSSEC.has(zid)) {
+      DNSSEC.set(zid, {
+        status: 'disabled',
+        algorithm: '13', digest_algorithm: '2', digest_type: '2',
+        digest: 'ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789',
+        ds: `example.com. IN DS 2371 13 2 ${'ABCDEF0123456789'.repeat(4)}`,
+        flags: 257, key_tag: 2371, key_type: 'ECDSAP256SHA256',
+        dnssec_multi_signer: false, dnssec_presigned: false, dnssec_use_nsec3: false,
+        modified_on: '2026-10-01T00:00:00Z',
+      });
+    }
+    const st = DNSSEC.get(zid);
+    if (req.method === 'GET') return sendJson(200, { success: true, result: st });
+    if (req.method === 'DELETE') {
+      st.status = 'disabled';
+      st.modified_on = new Date().toISOString();
+      return sendJson(200, { success: true, result: {} });
+    }
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      let body = {};
+      try { body = JSON.parse(raw || '{}'); } catch { /* 按非法处理 */ }
+      if (!['active', 'disabled'].includes(body.status)) {
+        return sendJson(400, { success: false, errors: [{ code: 1004, message: 'invalid dnssec status' }] });
+      }
+      st.status = body.status;
+      st.modified_on = new Date().toISOString();
+      return sendJson(200, { success: true, result: st });
+    });
+    return;
   }
   // ---- 批量操作：清除缓存 ----
   if (/^\/client\/v4\/zones\/[a-f0-9]{32}\/purge_cache$/.test(url.pathname) && req.method === 'POST') {

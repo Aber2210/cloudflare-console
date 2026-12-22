@@ -26,6 +26,14 @@ if (!DNSTools) {
 // ==================== 视图：DNS ====================
 const DNS_TYPES = ['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'NS', 'SRV', 'CAA', 'HTTPS', 'SVCB'];
 const PROXYABLE = new Set(['A', 'AAAA', 'CNAME']);
+// DNSSEC 状态（CF 返回 active / pending / disabled / pending-disabled / error）
+const DNSSEC_STATUS = {
+  active: ['已启用', 'ok'],
+  pending: ['待生效（DS 尚未在注册商发布）', 'warn'],
+  disabled: ['未启用', 'no'],
+  'pending-disabled': ['正在禁用', 'warn'],
+  error: ['状态异常', 'no'],
+};
 
 async function viewDns(zoneId, ctx, filter = {}, page = 1) {
   layout('#/zones', loadingState());
@@ -40,13 +48,20 @@ async function viewDns(zoneId, ctx, filter = {}, page = 1) {
     const qs = `?page=${curPage}&per_page=${PER_PAGE}`
       + `${fType ? `&type=${encodeURIComponent(fType)}` : ''}`
       + `${fName ? `&name=${encodeURIComponent(fName)}` : ''}`;
-    const [zr, rr] = await Promise.all([
+    const [zr, rr, dr] = await Promise.all([
       cf('GET', `/zones/${zoneId}`, undefined, { signal: ctx.signal }),
       cf('GET', `/zones/${zoneId}/dns_records${qs}`, undefined, { signal: ctx.signal }),
+      // DNSSEC 读失败（域名不合格/套餐限制/未开通）不应连带整个 DNS 页报错
+      cf('GET', `/zones/${zoneId}/dnssec`, undefined, { signal: ctx.signal }).catch((e) => ({ __err: e })),
     ]);
     const zone = zr.result;
     const records = rr.result || [];
     const info = rr.result_info || {};
+    const dnssec = dr && !dr.__err ? (dr.result || null) : null;
+    const dnssecErr = dr && dr.__err ? dr.__err.message : '';
+    const dnssecStatus = dnssec ? String(dnssec.status || '') : '';
+    const dnssecSt = DNSSEC_STATUS[dnssecStatus] || [dnssecStatus || '未知', 'info'];
+    const dnssecOn = ['active', 'pending', 'pending-disabled'].includes(dnssecStatus);
 
     setView(`
       <div class="card">
@@ -128,6 +143,28 @@ async function viewDns(zoneId, ctx, filter = {}, page = 1) {
               : (curPage > 1 ? '记录可能已被删除，回到第一页看看。' : '使用上方表单添加第一条记录。'))}
       </div>
 
+      <div class="card" id="d-dnssec">
+        <div class="toolbar">
+          <h2 style="margin:0">DNSSEC</h2>
+          ${dnssec ? `<span class="badge ${dnssecSt[1]}">${esc(dnssecSt[0])}</span>` : ''}
+          ${dnssec ? (dnssecOn
+            ? '<button class="btn small danger" id="d-dnssec-disable">禁用 DNSSEC</button>'
+            : '<button class="btn small" id="d-dnssec-enable">启用 DNSSEC</button>') : ''}
+        </div>
+        ${!dnssec
+          ? `<div class="banner warn">无法读取 DNSSEC 状态${dnssecErr ? `：${esc(dnssecErr)}` : ''}（不影响上方 DNS 记录管理）。</div>`
+          : `${dnssecOn
+            ? '<p class="hint">已开启 DNSSEC。请确认下方 DS 记录已在域名注册商处发布，否则校验链可能中断导致域名无法解析。</p>'
+            : '<p class="hint">未启用 DNSSEC：解析器无法验证本域名应答的真实性。启用后需把 DS 记录提交给域名注册商。</p>'}
+            ${dnssec.ds ? `<div class="kv-line"><span>DS 记录</span><code class="mono" id="d-dnssec-ds" style="word-break:break-all">${esc(dnssec.ds)}</code></div>` : ''}
+            ${dnssec.algorithm ? `<div class="kv-line"><span>算法</span><span class="mono">${esc(String(dnssec.algorithm))}</span></div>` : ''}
+            ${dnssec.digest_algorithm ? `<div class="kv-line"><span>摘要算法</span><span class="mono">${esc(String(dnssec.digest_algorithm))}</span></div>` : ''}
+            ${dnssec.digest ? `<div class="kv-line"><span>摘要</span><code class="mono" style="word-break:break-all">${esc(dnssec.digest)}</code></div>` : ''}
+            ${dnssec.key_tag != null ? `<div class="kv-line"><span>Key Tag</span><span class="mono">${esc(String(dnssec.key_tag))}</span></div>` : ''}
+            ${dnssec.modified_on ? `<div class="kv-line"><span>更新时间</span><span class="mono">${esc(String(dnssec.modified_on))}</span></div>` : ''}`}
+        <div id="d-dnssec-msg" style="margin-top:10px"></div>
+      </div>
+
       <div class="card">
         <h2>批量导入 / 导出</h2>
         <div class="toolbar">
@@ -150,6 +187,7 @@ async function viewDns(zoneId, ctx, filter = {}, page = 1) {
     bindDnsBatchActions({ zoneId, ctx, fType, fName, curPage });
     bindDnsExportActions({ zone, records });
     bindDnsImportActions({ zoneId, ctx, zone });
+    bindDnsDnssecActions({ zoneId, ctx, zone, fType, fName, curPage });
   } catch (e) {
     if (e.name === 'AbortError') return;
     setView(errorBox(e, 'data-retry="zones"'), ctx.e);
@@ -401,6 +439,38 @@ function bindDnsImportActions({ zoneId, ctx, zone }) {
       setTimeout(() => viewDns(zoneId, { ...ctx, e: epoch }), 1200);
     }
   };
+}
+
+// --- DNSSEC：启用 / 禁用（写区域 dns；DS/摘要由卡片展示）---
+function bindDnsDnssecActions({ zoneId, ctx, zone, fType, fName, curPage }) {
+  const msg = document.getElementById('d-dnssec-msg');
+  const submit = async (btn, status, label) => {
+    const enabling = status === 'active';
+    const ok = await confirmDanger({
+      title: enabling ? '启用 DNSSEC' : '禁用 DNSSEC',
+      message: enabling
+        ? `将为 <b>${esc(zone.name)}</b> 启用 DNSSEC。启用后请尽快把 DS 记录提交给域名注册商；在此之前部分校验解析器可能无法解析该域名。`
+        : `将禁用 <b>${esc(zone.name)}</b> 的 DNSSEC。若注册商处仍保留 DS 记录，校验失败的解析器将无法解析该域名，请同步删除 DS。`,
+      confirmLabel: enabling ? '启用' : '禁用',
+    });
+    if (!ok) return;
+    btn.disabled = true;
+    btn.textContent = '提交中…';
+    if (msg) msg.innerHTML = '';
+    try {
+      await cf('PATCH', `/zones/${zoneId}/dnssec`, { status });
+      toast(enabling ? 'DNSSEC 已启用' : 'DNSSEC 已禁用');
+      viewDns(zoneId, { ...ctx, e: epoch }, { type: fType, name: fName }, curPage);
+    } catch (e) {
+      if (msg) msg.innerHTML = errorBox(e);
+      btn.disabled = false;
+      btn.textContent = label;
+    }
+  };
+  const enable = document.getElementById('d-dnssec-enable');
+  if (enable) enable.onclick = () => submit(enable, 'active', '启用 DNSSEC');
+  const disable = document.getElementById('d-dnssec-disable');
+  if (disable) disable.onclick = () => submit(disable, 'disabled', '禁用 DNSSEC');
 }
 
 export { viewDns };

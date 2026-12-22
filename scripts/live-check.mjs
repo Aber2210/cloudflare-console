@@ -125,6 +125,21 @@ async function checkReadOnly(ctx) {
   record('Email Routing 可读', [200, 404, 403].includes(email.status) ? 'ok' : 'fail',
     `${email.status}${email.status === 403 ? '（令牌无权限，属正常）' : ''}`);
 
+  // DNSSEC：面板读 status 并按需展示 algorithm/digest/ds 等；形状对不上时卡片会缺字段或误判开关
+  const dnssec = await api(`/zones/${zone.id}/dnssec`);
+  if (dnssec.status === 403) {
+    record('DNSSEC 可读（/zones/:id/dnssec）', 'skip', '403（令牌无该权限）');
+  } else if (dnssec.status !== 200) {
+    record('DNSSEC 可读（/zones/:id/dnssec）', 'fail', String(dnssec.status));
+  } else {
+    const r = (dnssec.body && dnssec.body.result) || {};
+    const extra = ['algorithm', 'digest_algorithm', 'digest', 'ds', 'key_tag', 'modified_on']
+      .filter((k) => k in r);
+    record('DNSSEC 字段形状（status + 摘要字段）',
+      typeof r.status === 'string' && r.status ? 'ok' : 'fail',
+      `status=${r.status} 摘要字段=${extra.length}/6`);
+  }
+
   if (ctx.accountId) {
     const kv = await api(`/accounts/${ctx.accountId}/storage/kv/namespaces?per_page=5`);
     record('KV 命名空间可读', kv.status === 200 ? 'ok' : 'fail', String(kv.status));
