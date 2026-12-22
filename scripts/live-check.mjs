@@ -246,6 +246,31 @@ async function checkReadOnly(ctx) {
     }
   }
 
+  // Origin Rules：http_request_origin entrypoint（action route，action_parameters 至少一项 origin/host_header/sni）
+  {
+    const r = await api(`/zones/${zone.id}/rulesets/phases/http_request_origin/entrypoint`);
+    if (r.status === 403) {
+      record('源站覆盖规则入口可读（http_request_origin）', 'skip', '403（令牌无该权限）');
+    } else if (r.status === 404) {
+      record('源站覆盖规则入口可读（http_request_origin）', 'skip', '404：尚未创建规则集');
+    } else if (r.status !== 200) {
+      record('源站覆盖规则入口可读（http_request_origin）', 'fail', String(r.status));
+    } else {
+      const rr = (r.body && r.body.result) || {};
+      const list = Array.isArray(rr.rules) ? rr.rules : null;
+      const r0 = list && list[0];
+      const ap = (r0 && r0.action_parameters) || {};
+      const okShape = !!rr.id && Array.isArray(list)
+        && (!r0 || (r0.action === 'route'
+          && ((ap.origin && typeof ap.origin.host === 'string')
+            || typeof ap.host_header === 'string'
+            || (ap.sni && typeof ap.sni.value === 'string'))));
+      record('源站覆盖规则形状（http_request_origin）',
+        okShape ? 'ok' : 'fail',
+        `${list ? list.length : '?'} 条${r0 ? `，action=${r0.action}` : '（空规则集）'}`);
+    }
+  }
+
   // WAF 托管规则集：账户目录（kind=managed）与 zone 托管入口 execute 规则
   if (ctx.accountId) {
     const mgList = await api(`/accounts/${ctx.accountId}/rulesets`);

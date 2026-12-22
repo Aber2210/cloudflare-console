@@ -12,9 +12,12 @@ const HEADER_NAME_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const REQ_NO_MODIFY = new Set(['cookie', 'x-forwarded-for', 'true-client-ip', 'x-real-ip', 'x-forwarded-proto']);
 const RESP_BLOCKED = new Set(['server', 'eh-cache-tag', 'eh-cdn-cache-control']);
 
+const HOSTNAME_RE = /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
+
 const PHASES = {
   request: { phase: 'http_request_late_transform', name: 'Request header transform rules' },
   response: { phase: 'http_response_headers_transform', name: 'Response header transform rules' },
+  origin: { phase: 'http_request_origin', name: 'Origin rules' },
 };
 
 /** 校验 headers 修改规则（request = 发往源站的请求头；response = 返回给访客的响应头） */
@@ -62,6 +65,57 @@ function headersProblem(rule, kind) {
   return null;
 }
 
+function validHost(h) {
+  return typeof h === 'string' && h === h.trim() && HOSTNAME_RE.test(h);
+}
+
+/** Origin Rules（http_request_origin）：action route，至少覆盖 origin / host_header / sni 之一 */
+function originProblem(rule) {
+  if (!rule || typeof rule !== 'object' || Array.isArray(rule)) return 'rule 必须是对象';
+  if (typeof rule.expression !== 'string' || !rule.expression.trim()) return '表达式不能为空';
+  if (rule.description !== undefined && typeof rule.description !== 'string') return 'description 必须是字符串';
+  if (rule.enabled !== undefined && typeof rule.enabled !== 'boolean') return 'enabled 必须是布尔值';
+  const ap = rule.action_parameters;
+  if (!ap || typeof ap !== 'object' || Array.isArray(ap)) return '缺少 action_parameters';
+  const hasOrigin = ap.origin !== undefined;
+  const hasHost = ap.host_header !== undefined;
+  const hasSni = ap.sni !== undefined;
+  if (!hasOrigin && !hasHost && !hasSni) return '至少需要 origin、host_header 或 sni 之一';
+  if (hasOrigin) {
+    const o = ap.origin;
+    if (!o || typeof o !== 'object' || Array.isArray(o)) return 'origin 必须是对象';
+    if (!validHost(o.host)) return 'origin.host 必须是合法主机名或 IPv4';
+    if (o.port !== undefined && (!Number.isInteger(o.port) || o.port < 1 || o.port > 65535)) {
+      return 'origin.port 必须是 1–65535 的整数';
+    }
+  }
+  if (hasHost && !validHost(ap.host_header)) return 'host_header 必须是合法主机名';
+  if (hasSni) {
+    const sn = ap.sni;
+    if (!sn || typeof sn !== 'object' || Array.isArray(sn)) return 'sni 必须是对象 {value}';
+    if (!validHost(sn.value)) return 'sni.value 必须是合法主机名';
+  }
+  return null;
+}
+
+function normalizeOrigin(rule) {
+  const ap = {};
+  if (rule.action_parameters.origin !== undefined) {
+    const o = rule.action_parameters.origin;
+    ap.origin = { host: o.host };
+    if (o.port !== undefined) ap.origin.port = o.port;
+  }
+  if (rule.action_parameters.host_header !== undefined) ap.host_header = rule.action_parameters.host_header;
+  if (rule.action_parameters.sni !== undefined) ap.sni = { value: rule.action_parameters.sni.value };
+  return {
+    action: 'route',
+    expression: String(rule.expression || '').trim(),
+    description: typeof rule.description === 'string' ? rule.description : '',
+    enabled: rule.enabled !== false,
+    action_parameters: ap,
+  };
+}
+
 function normalizeRule(rule) {
   return {
     action: 'rewrite',
@@ -74,10 +128,11 @@ function normalizeRule(rule) {
 
 async function handle(ctx) {
   const { req, res, url, p, method, auth } = ctx;
-  const m = /^\/transform\/([\w-]+)\/headers\/(request|response)$/.exec(p);
-  if (!m) return false;
-  const accId = m[1];
-  const kind = m[2];
+  const mh = /^\/transform\/([\w-]+)\/headers\/(request|response)$/.exec(p);
+  const mo = /^\/transform\/([\w-]+)\/origin$/.exec(p);
+  if (!mh && !mo) return false;
+  const accId = (mh || mo)[1];
+  const kind = mh ? mh[2] : 'origin';
   const meta = PHASES[kind];
   if (!['GET', 'PUT', 'DELETE'].includes(method)) {
     return json(res, 405, { error: '不支持的方法' }, { Allow: 'GET, PUT, DELETE' });
@@ -114,9 +169,14 @@ async function handle(ctx) {
 
   if (method === 'PUT') {
     const body = await readJsonBody(req, 128 * 1024);
-    const problem = headersProblem(body.rule, kind);
-    if (problem) return json(res, 400, { error: `Header 修改规则非法：${problem}` });
-    const payload = normalizeRule(body.rule);
+    if (kind === 'origin') {
+      const problem = originProblem(body.rule);
+      if (problem) return json(res, 400, { error: `源站规则非法：${problem}` });
+    } else {
+      const problem = headersProblem(body.rule, kind);
+      if (problem) return json(res, 400, { error: `Header 修改规则非法：${problem}` });
+    }
+    const payload = kind === 'origin' ? normalizeOrigin(body.rule) : normalizeRule(body.rule);
     const rulesetId = body.rulesetId ? String(body.rulesetId) : null;
     const ruleId = body.ruleId ? String(body.ruleId) : null;
     if (rulesetId && !ID_RE.test(rulesetId)) return json(res, 400, { error: 'rulesetId 非法' });
@@ -142,12 +202,14 @@ async function handle(ctx) {
         });
         result = r.result || null;
       }
-      store.audit({
-        action: ruleId ? 'transform-header-update' : 'transform-header-set',
+      const baseAction = kind === 'origin' ? 'origin-rule' : 'transform-header';
+      const audit = {
+        action: ruleId ? `${baseAction}-update` : `${baseAction}-set`,
         ip: clientIp(req), user: auth.user.username, accId, zoneId, phase: meta.phase,
         ruleId: ruleId || (result && result.id) || undefined,
-        headers: Object.keys(payload.action_parameters.headers).length,
-      });
+      };
+      if (kind !== 'origin') audit.headers = Object.keys(payload.action_parameters.headers).length;
+      store.audit(audit);
       return json(res, 200, { ok: true, rule: result });
     } catch (e) {
       return json(res, e.status || 502, { error: e.message });
@@ -166,10 +228,10 @@ async function handle(ctx) {
     return json(res, e.status || 502, { error: e.message });
   }
   store.audit({
-    action: 'transform-header-del',
+    action: kind === 'origin' ? 'origin-rule-del' : 'transform-header-del',
     ip: clientIp(req), user: auth.user.username, accId, zoneId, phase: meta.phase, ruleId: rid,
   });
   return json(res, 200, { ok: true });
 }
 
-module.exports = { handle, headersProblem };
+module.exports = { handle, headersProblem, originProblem };

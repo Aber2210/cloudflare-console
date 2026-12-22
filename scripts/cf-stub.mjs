@@ -196,6 +196,18 @@ const RULESETS = new Map([
     description: '响应加 nosniff',
     enabled: true,
   }]],
+  ['rs-or', [{
+    id: 'or1',
+    action: 'route',
+    action_parameters: {
+      origin: { host: 'origin.example.net', port: 8443 },
+      host_header: 'origin.example.net',
+      sni: { value: 'origin.example.net' },
+    },
+    expression: '(starts_with(http.request.uri.path, "/api/"))',
+    description: 'API 走独立源站',
+    enabled: true,
+  }]],
 ]);
 // 账户级 WAF 托管规则集目录（GET /accounts/:cfAcc/rulesets）
 const MANAGED_RULESETS = [
@@ -226,11 +238,12 @@ const RU_PHASE = {
   http_request_firewall_managed: 'rs-mg',
   http_request_late_transform: 'rs-rq',
   http_response_headers_transform: 'rs-rs',
+  http_request_origin: 'rs-or',
 };
 const rulePrefix = (rsid) => (
   rsid === 'rs-rl' ? 'rl' : rsid === 'rs-fw' ? 'fw' : rsid === 'rs-rd' ? 'rd'
     : rsid === 'rs-tf' ? 'tf' : rsid === 'rs-mg' ? 'mg' : rsid === 'rs-rq' ? 'rq'
-      : rsid === 'rs-rs' ? 'rs' : 'cr'
+      : rsid === 'rs-rs' ? 'rs' : rsid === 'rs-or' ? 'or' : 'cr'
 );
 const rulesOf = (rsId) => {
   if (!RULESETS.has(rsId)) RULESETS.set(rsId, []);
@@ -1193,6 +1206,9 @@ const server = http.createServer((req, res) => {
   }
   if (/\/zones\/[a-f0-9]{32}\/rulesets\/phases\/http_response_headers_transform\/entrypoint$/.test(url.pathname)) {
     return send(200, { success: true, result: { id: 'rs-rs', phase: 'http_response_headers_transform', rules: rulesOf('rs-rs') } });
+  }
+  if (/\/zones\/[a-f0-9]{32}\/rulesets\/phases\/http_request_origin\/entrypoint$/.test(url.pathname)) {
+    return send(200, { success: true, result: { id: 'rs-or', phase: 'http_request_origin', rules: rulesOf('rs-or') } });
   }
   if (/^\/client\/v4\/accounts\/[a-f0-9]{32}\/rulesets$/.test(url.pathname) && req.method === 'GET') {
     return send(200, { success: true, result: MANAGED_RULESETS, result_info: { page: 1, per_page: 20, count: MANAGED_RULESETS.length, total_count: MANAGED_RULESETS.length } });

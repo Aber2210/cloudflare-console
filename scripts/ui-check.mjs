@@ -510,7 +510,7 @@ try {
       ['#/cache-rules', [/静态资源长缓存/, /Edge TTL/]],
       ['#/page-rules', [/优先级/, /转发目标 URL/]],
       ['#/rules', [/旧域名跳转/, /https:\/\/example\.com\/legacy/, /博客路径重写/]],
-      ['#/transform', [/请求头修改/, /X-Request-Context/, /响应加 nosniff/, /X-Content-Type-Options/]],
+      ['#/transform', [/请求头修改/, /X-Request-Context/, /响应加 nosniff/, /X-Content-Type-Options/, /源站覆盖/, /API 走独立源站/, /origin\.example\.net:8443/]],
       ['#/tls', [/当前：full/, /始终使用 HTTPS/]],
       ['#/firewall', [/拦截测试 IP/, /命中即停止/, /Cloudflare Managed Ruleset/, /管理后台启用托管规则/]],
       ['#/console', [/通用 API 控制台/]],
@@ -2733,6 +2733,115 @@ try {
       errors.push(`删除新增响应头规则后列表不对（${JSON.stringify(trFlow.left)}）`);
     } else console.log('Transform 请求/响应头修改: 正常');
 
+    // ===== Origin Rules（#/transform 第三张卡片）：回填 → 保存读回（只留 origin）+ 新增 → 停用 → 删除 =====
+    const orFlow = await evaluate(`(async () => {
+      const waitFor = async (fn, ms = 6000) => {
+        for (let i = 0; i < ms / 150; i++) {
+          const v = fn();
+          if (v) return v;
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        return null;
+      };
+      const t = localStorage.getItem('cf_token');
+      const h = { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' };
+      const acc = (await (await fetch('/api/accounts', { headers: h })).json()).accounts[0];
+      const zid = 'c'.repeat(32);
+      const url = '/api/transform/' + acc.id + '/origin?zone=' + zid;
+      const readOr = async () => {
+        const j = await (await fetch(url, { headers: h })).json();
+        return (j.ruleset && j.ruleset.rules) || [];
+      };
+      const editBtn = await waitFor(() => document.querySelector('[data-or-edit="or1"]'));
+      if (!editBtn) return { err: 'no-or-rule' };
+      editBtn.click();
+      await new Promise((r) => setTimeout(r, 200));
+      const prefill = {
+        desc: document.getElementById('or-desc').value,
+        expr: document.getElementById('or-expr').value,
+        host: document.getElementById('or-host').value,
+        port: document.getElementById('or-port').value,
+        hostHeader: document.getElementById('or-host-header').value,
+        sni: document.getElementById('or-sni').value,
+        saving: document.getElementById('or-save').textContent,
+      };
+      document.getElementById('or-desc').value = 'UI 改过的源站规则';
+      document.getElementById('or-host').value = 'origin3.example.net';
+      document.getElementById('or-port').value = '9443';
+      document.getElementById('or-host-header').value = '';
+      document.getElementById('or-sni').value = '';
+      document.getElementById('or-save').click();
+      const saved = await waitFor(() => {
+        const b = document.querySelector('[data-or-edit="or1"]');
+        const tr = b && b.closest('tr');
+        return tr && tr.textContent.includes('UI 改过的源站规则') && !document.getElementById('or-save').disabled ? tr : null;
+      });
+      if (!saved) return { err: 'or-edit-not-reflected', prefill };
+      const afterEdit = await readOr();
+      const or1 = afterEdit.find((r) => r.id === 'or1');
+
+      document.getElementById('or-desc').value = 'UI 新增源站规则';
+      document.getElementById('or-expr').value = '(starts_with(http.request.uri.path, "/ui-api/"))';
+      document.getElementById('or-host').value = 'ui-origin.example.net';
+      document.getElementById('or-port').value = '443';
+      document.getElementById('or-host-header').value = 'ui-origin.example.net';
+      document.getElementById('or-save').click();
+      const added = await waitFor(() => {
+        const rows = [...document.querySelectorAll('[data-or-edit]')];
+        return rows.length === 2 && !document.getElementById('or-save').disabled ? rows : null;
+      });
+      if (!added) return { err: 'or-add-not-reflected', prefill };
+      const afterAdd = await readOr();
+      const nw = afterAdd.find((r) => r.description === 'UI 新增源站规则');
+      if (!nw) return { err: 'or-add-not-persisted', afterAdd };
+      const tgl = document.querySelector('[data-or-toggle="' + nw.id + '"]');
+      if (!tgl) return { err: 'no-or-toggle' };
+      tgl.click();
+      const toggled = await waitFor(() => {
+        const b = document.querySelector('[data-or-toggle="' + nw.id + '"]');
+        return b && b.dataset.on === 'false' ? b : null;
+      });
+      const afterToggle = await readOr();
+      const nwOff = afterToggle.find((r) => r.id === nw.id);
+      const del = document.querySelector('[data-or-del="' + nw.id + '"]');
+      if (!del) return { err: 'no-or-del' };
+      del.click();
+      const ok = await waitFor(() => document.querySelector('[data-modal-ok]'));
+      if (!ok) return { err: 'no-or-del-confirm' };
+      ok.click();
+      const back = await waitFor(() => {
+        const rows = [...document.querySelectorAll('[data-or-edit]')];
+        return rows.length === 1 && !document.querySelector('[data-modal-ok]') ? rows : null;
+      });
+      const final = await readOr();
+      return {
+        prefill,
+        or1: or1 && { desc: or1.description, enabled: or1.enabled, ap: or1.action_parameters },
+        added: nw.action_parameters,
+        toggledOff: !!(nwOff && nwOff.enabled === false),
+        back: !!back, left: final.map((r) => r.id),
+      };
+    })()`);
+    console.log('Origin Rules 管理:', JSON.stringify(orFlow));
+    if (orFlow.err) errors.push(`Origin Rules 流程中断（${orFlow.err}）`);
+    else if (orFlow.prefill.desc !== 'API 走独立源站'
+      || orFlow.prefill.expr !== '(starts_with(http.request.uri.path, "/api/"))'
+      || orFlow.prefill.host !== 'origin.example.net' || orFlow.prefill.port !== '8443'
+      || orFlow.prefill.hostHeader !== 'origin.example.net' || orFlow.prefill.sni !== 'origin.example.net'
+      || orFlow.prefill.saving !== '保存修改') {
+      errors.push(`Origin Rules 编辑没有正确回填（${JSON.stringify(orFlow.prefill)}）`);
+    } else if (!orFlow.or1 || orFlow.or1.desc !== 'UI 改过的源站规则' || orFlow.or1.enabled !== true
+      || !orFlow.or1.ap || !orFlow.or1.ap.origin || orFlow.or1.ap.origin.host !== 'origin3.example.net'
+      || orFlow.or1.ap.origin.port !== 9443 || orFlow.or1.ap.host_header !== undefined || orFlow.or1.ap.sni !== undefined) {
+      errors.push(`Origin Rules 编辑读回不对（${JSON.stringify(orFlow.or1)}）`);
+    } else if (!orFlow.added || orFlow.added.origin?.host !== 'ui-origin.example.net'
+      || orFlow.added.origin?.port !== 443 || orFlow.added.host_header !== 'ui-origin.example.net') {
+      errors.push(`新增 Origin 规则读回不对（${JSON.stringify(orFlow.added)}）`);
+    } else if (!orFlow.toggledOff) errors.push('停用 Origin 规则后接口读回 enabled 不为 false');
+    else if (!orFlow.back || orFlow.left.length !== 1 || orFlow.left[0] !== 'or1') {
+      errors.push(`删除新增 Origin 规则后列表不对（${JSON.stringify(orFlow.left)}）`);
+    } else console.log('Origin Rules 管理: 正常');
+
     // ===== Email 路由：规则就地编辑 + 停用/启用 =====
     await evaluate(`location.hash = '#/email'`);
     await sleep(1800);
@@ -3265,12 +3374,14 @@ try {
       trEd = await evaluate(`(() => {
         const pick = (el) => el ? { dis: !!el.disabled, locked: el.classList.contains('is-locked'), title: el.title || '' } : null;
         const save = document.getElementById('rq-save');
-        if (!save || !document.querySelector('[data-rq-edit]')) return null;
+        if (!save || !document.querySelector('[data-rq-edit]') || !document.querySelector('[data-or-edit]')) return null;
         return {
           rqSave: pick(save), rqAddRow: pick(document.getElementById('rq-row-add')),
           rqEdit: pick(document.querySelector('[data-rq-edit]')), rqToggle: pick(document.querySelector('[data-rq-toggle]')),
           rqDel: pick(document.querySelector('[data-rq-hdel]')),
           rsSave: pick(document.getElementById('rs-save')), rsEdit: pick(document.querySelector('[data-rs-edit]')),
+          orSave: pick(document.getElementById('or-save')), orEdit: pick(document.querySelector('[data-or-edit]')),
+          orToggle: pick(document.querySelector('[data-or-toggle]')),
         };
       })()`);
       if (trEd) break;
@@ -3278,7 +3389,7 @@ try {
     console.log('editor · Transform 页:', JSON.stringify(trEd));
     if (!trEd) errors.push('editor 的 Transform 页没有渲染（前置失败，置灰断言不可信）');
     else {
-      const keys = ['rqSave', 'rqAddRow', 'rqEdit', 'rqToggle', 'rqDel', 'rsSave', 'rsEdit'];
+      const keys = ['rqSave', 'rqAddRow', 'rqEdit', 'rqToggle', 'rqDel', 'rsSave', 'rsEdit', 'orSave', 'orEdit', 'orToggle'];
       const bad = keys.filter((k) => !trEd[k] || !trEd[k].dis || !trEd[k].locked);
       if (bad.length) errors.push(`editor 未被授权修改规则，Transform 页仍可点：${bad.join(',')}`);
       else if (keys.some((k) => !/管理员/.test(trEd[k].title))) errors.push('Transform 页置灰按钮 title 未说明只有管理员可用');

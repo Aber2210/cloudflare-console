@@ -871,6 +871,107 @@ export async function run() {
     check('请求/响应头修改写操作写进审计（set / update / del）',
       ['transform-header-set', 'transform-header-update', 'transform-header-del'].every((a) => trActs.includes(a)),
       JSON.stringify(trActs.slice(0, 6)));
+
+    // ---- Origin Rules 源站覆盖（http_request_origin / action route）----
+    const orUrl = `${base}/api/transform/${accId}/origin?zone=${Z1}`;
+    const putOrigin = (body) => fetch(orUrl, { method: 'PUT', headers: H, body: JSON.stringify(body) });
+
+    const or0 = await (await fetch(orUrl, { headers: H })).json();
+    const or0List = (or0.ruleset && or0.ruleset.rules) || [];
+    const or0Rule = or0List[0] || {};
+    const or0Ap = or0Rule.action_parameters || {};
+    check('读取源站覆盖规则集（action route + origin.host/port + host_header + sni）',
+      or0.ruleset && or0.ruleset.id === 'rs-or' && or0List.length === 1 && or0Rule.id === 'or1'
+        && or0Rule.action === 'route'
+        && or0Ap.origin && or0Ap.origin.host === 'origin.example.net' && or0Ap.origin.port === 8443
+        && or0Ap.host_header === 'origin.example.net'
+        && or0Ap.sni && or0Ap.sni.value === 'origin.example.net',
+      JSON.stringify(or0).slice(0, 280));
+
+    const orCreate = await putOrigin({
+      rulesetId: 'rs-or',
+      rule: {
+        expression: '(http.host eq "app.example.com")',
+        description: '新增源站覆盖',
+        enabled: true,
+        action_parameters: {
+          origin: { host: 'eu.example.net', port: 443 },
+          host_header: 'eu.example.net',
+          sni: { value: 'eu.example.net' },
+        },
+      },
+    });
+    const orAfterCreate = await (await fetch(orUrl, { headers: H })).json();
+    const orList1 = (orAfterCreate.ruleset && orAfterCreate.ruleset.rules) || [];
+    const orNew = orList1.find((r) => r.description === '新增源站覆盖');
+    check('新增源站覆盖规则：追加到末尾并保留 origin/host_header/sni 三项',
+      orCreate.status === 200 && orList1.length === 2 && orList1[0].id === 'or1' && !!orNew
+        && orNew.action === 'route'
+        && orNew.action_parameters.origin.host === 'eu.example.net' && orNew.action_parameters.origin.port === 443
+        && orNew.action_parameters.host_header === 'eu.example.net'
+        && orNew.action_parameters.sni.value === 'eu.example.net',
+      `${orCreate.status} ${JSON.stringify(orList1).slice(0, 280)}`);
+
+    const orEdit = await putOrigin({
+      rulesetId: 'rs-or', ruleId: 'or1',
+      rule: {
+        expression: 'true', description: '改过的源站规则', enabled: false,
+        action_parameters: { origin: { host: 'origin2.example.net' } },
+      },
+    });
+    const orAfterEdit = await (await fetch(orUrl, { headers: H })).json();
+    const or1Edited = ((orAfterEdit.ruleset && orAfterEdit.ruleset.rules) || []).find((r) => r.id === 'or1');
+    const or1Ap = (or1Edited && or1Edited.action_parameters) || {};
+    check('源站覆盖 PATCH：保留 id 与 enabled=false，action_parameters 整体替换（port/host_header/sni 被清掉）',
+      orEdit.status === 200 && !!or1Edited && or1Edited.description === '改过的源站规则'
+        && or1Edited.enabled === false
+        && or1Ap.origin && or1Ap.origin.host === 'origin2.example.net'
+        && or1Ap.origin.port === undefined && or1Ap.host_header === undefined && or1Ap.sni === undefined,
+      `${orEdit.status} ${JSON.stringify(or1Edited).slice(0, 260)}`);
+
+    const orBadPort = await putOrigin({
+      rulesetId: 'rs-or',
+      rule: { expression: 'true', action_parameters: { origin: { host: 'origin.example.net', port: 70000 } } },
+    });
+    const orBadPortBody = await orBadPort.json();
+    check('源站端口超出 1–65535 被 400 拒绝',
+      orBadPort.status === 400 && /port/.test(orBadPortBody.error || ''),
+      `${orBadPort.status} ${orBadPortBody.error}`);
+
+    const orNoOverride = await putOrigin({
+      rulesetId: 'rs-or',
+      rule: { expression: 'true', action_parameters: {} },
+    });
+    check('源站覆盖至少需要 origin/host_header/sni 之一（空覆盖被 400 拒绝）',
+      orNoOverride.status === 400, String(orNoOverride.status));
+
+    const orBadHost = await putOrigin({
+      rulesetId: 'rs-or',
+      rule: { expression: 'true', action_parameters: { origin: { host: 'bad host' } } },
+    });
+    check('源站主机含非法字符被 400 拒绝', orBadHost.status === 400, String(orBadHost.status));
+
+    const orBadSni = await putOrigin({
+      rulesetId: 'rs-or',
+      rule: { expression: 'true', action_parameters: { sni: { value: '' } } },
+    });
+    check('SNI 为空被 400 拒绝', orBadSni.status === 400, String(orBadSni.status));
+
+    const orNewId = orNew ? orNew.id : 'missing';
+    const orDel = await fetch(`${orUrl}&rulesetId=rs-or&ruleId=${encodeURIComponent(orNewId)}`, {
+      method: 'DELETE', headers: H,
+    });
+    const orAfterDel = await (await fetch(orUrl, { headers: H })).json();
+    const orLeft = (orAfterDel.ruleset && orAfterDel.ruleset.rules) || [];
+    check('删除源站覆盖规则后只剩原有 or1（编辑过的规则仍在）',
+      orDel.status === 200 && orLeft.length === 1 && orLeft[0].id === 'or1' && orLeft[0].description === '改过的源站规则',
+      JSON.stringify(orLeft.map((r) => r.id)));
+
+    const auOr = await (await fetch(`${base}/api/audit?q=origin-rule&limit=40`, { headers: H })).json();
+    const orActs = (auOr.entries || []).map((e) => e.action);
+    check('源站覆盖写操作写进审计（set / update / del）',
+      ['origin-rule-set', 'origin-rule-update', 'origin-rule-del'].every((a) => orActs.includes(a)),
+      JSON.stringify(orActs.slice(0, 6)));
   }
 
 }

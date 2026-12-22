@@ -193,6 +193,12 @@ export const WRITE_RULES = [
   ['[data-rs-toggle]', null],
   ['[data-rs-del]', null],
   ['[data-rs-hdel]', null],
+  // Origin Rules（http_request_origin；管理员专属）
+  ['#or-save', null],
+  ['#or-cancel', null],
+  ['[data-or-edit]', null],
+  ['[data-or-toggle]', null],
+  ['[data-or-del]', null],
   // WAF 托管规则集（Rulesets http_request_firewall_managed；写端点未登记写区域，管理员专属）
   ['#mg-deploy', null],
   ['#mg-cancel', null],
