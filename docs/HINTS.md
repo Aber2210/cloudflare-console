@@ -12,7 +12,7 @@
 | | `preview` / `local` | 显示下表所有提示 |
 | `DEV_HINTS` | `on` / `off` | 显式覆盖 `APP_ENV` 的推断（`on` 强制显示、`off` 强制隐藏），留空则不覆盖 |
 
-判定逻辑（`server/routes/http.js` 的 `APP_ENV` / `HINTS_ENABLED`，约 101–108 行）：
+判定逻辑（`server/routes/http.js` 的 `APP_ENV` / `HINTS_ENABLED`，约 16–28 行）：
 
 ```js
 hints = DEV_HINTS 非空 ? (DEV_HINTS ∈ {1,on,true,yes}) : (APP_ENV !== 'production')
