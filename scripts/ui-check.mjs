@@ -57,10 +57,15 @@ const errors = [];
 
 function send(ws, method, params = {}, tmo = 20000) {
   const id = ++msgId;
-  ws.send(JSON.stringify({ id, method, params }));
   return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject });
-    setTimeout(() => { if (pending.delete(id)) reject(new Error(`${method} 超时`)); }, tmo);
+    // 回应到达后必须清掉超时定时器：否则残留的 20s 定时器会把进程拖住，
+    // 在异常提前退出时表现为“脚本已经失败却迟迟不结束”。
+    const timer = setTimeout(() => { if (pending.delete(id)) reject(new Error(`${method} 超时`)); }, tmo);
+    pending.set(id, {
+      resolve: (v) => { clearTimeout(timer); resolve(v); },
+      reject: (e) => { clearTimeout(timer); reject(e); },
+    });
+    ws.send(JSON.stringify({ id, method, params }));
   });
 }
 
@@ -96,16 +101,45 @@ try {
     return r.result.value;
   };
 
-  await send(ws, 'Page.navigate', { url: APP });
+  // ---- 整页导航 / 回登录页：显式超时 + 等待挂载 + 一次重载重试 + 明确错误 ----
+  // 慢机或高负载 runner 上，Page.navigate 与首屏挂载可能远超固定 10s 等待；此前等待超时后
+  // 仍继续读 document.getElementById('login-form').username，抛出的 TypeError 看起来像产品崩了，
+  // 实际是夹具没等住。这里统一等待与一次重试；两次都失败必须抛错（主断言一条不放宽）。
+  const waitUntil = async (expr, ms) => {
+    for (let i = 0; i < Math.ceil(ms / 250); i++) {
+      try {
+        if (await evaluate(expr)) return true;
+      } catch { /* 导航/重载期间执行上下文可能重建，下一轮再看 */ }
+      await sleep(250);
+    }
+    return false;
+  };
+  const navTo = async (label) => {
+    try {
+      await send(ws, 'Page.navigate', { url: APP }, 45000);
+    } catch (e) {
+      console.log(`[ui] ${label}: Page.navigate 未在 45s 内返回（${e.message}），继续等待并允许一次重载重试`);
+    }
+  };
+  const gotoApp = async (label = '页面') => {
+    await navTo(label);
+    if (await waitUntil(`!!document.getElementById('login-form') || !!document.querySelector('.sidebar')`, 15000)) return true;
+    console.log(`[ui] ${label}: 15s 未挂载，执行一次 Page.reload 重试`);
+    try { await send(ws, 'Page.reload', {}, 15000); } catch (e) { console.log(`[ui] ${label}: Page.reload 超时（${e.message}）`); }
+    if (await waitUntil(`!!document.getElementById('login-form') || !!document.querySelector('.sidebar')`, 15000)) return true;
+    throw new Error(`${label}未挂载（导航与重载重试均失败；服务或浏览器异常）`);
+  };
+  const gotoLogin = async (label = '登录页') => {
+    await navTo(label);
+    if (await waitUntil(`!!document.getElementById('login-form')`, 15000)) return true;
+    console.log(`[ui] ${label}: 15s 未见 #login-form，执行一次 Page.reload 重试`);
+    try { await send(ws, 'Page.reload', {}, 15000); } catch (e) { console.log(`[ui] ${label}: Page.reload 超时（${e.message}）`); }
+    if (await waitUntil(`!!document.getElementById('login-form')`, 15000)) return true;
+    throw new Error(`${label}未挂载 #login-form（导航与重载重试均失败；账号可能未真正登出或服务异常）`);
+  };
 
   // 等待 SPA 真正挂载（首屏可能因服务刚启动而失败）
-  let mounted = false;
-  for (let i = 0; i < 40; i++) {
-    mounted = await evaluate(`!!document.getElementById('login-form') || !!document.querySelector('.sidebar')`);
-    if (mounted) break;
-    await sleep(250);
-  }
-  if (!mounted) throw new Error('页面未挂载（服务未就绪或脚本加载失败）');
+  await gotoApp('首次加载');
 
   // 登录页布局：卡片必须水平居中。
   // 曾经的 bug：#app 是 flex 容器，.login-wrap 没写 flex/width 就退化成"宽度=卡片宽度"的窄条，
@@ -2384,11 +2418,7 @@ try {
       localStorage.clear();
       return true;
     })()`);
-    await send(ws, 'Page.navigate', { url: APP });
-    for (let i = 0; i < 40; i++) {
-      await sleep(250);
-      if (await evaluate(`!!document.getElementById('login-form')`)) break;
-    }
+    await gotoLogin('登录页（editor）');
     await evaluate(`(() => {
       const f = document.getElementById('login-form');
       f.username.value = 'editor1';
@@ -2586,11 +2616,7 @@ try {
       localStorage.clear();
       return true;
     })()`);
-    await send(ws, 'Page.navigate', { url: APP });
-    for (let i = 0; i < 40; i++) {
-      await sleep(250);
-      if (await evaluate(`!!document.getElementById('login-form')`)) break;
-    }
+    await gotoLogin('登录页（管理员）');
     await evaluate(`(() => {
       const f = document.getElementById('login-form');
       f.username.value = ${JSON.stringify(USER)};
@@ -2621,11 +2647,7 @@ try {
         localStorage.clear();
         return true;
       })()`);
-      await send(ws, 'Page.navigate', { url: APP });
-      for (let i = 0; i < 40; i++) {
-        await sleep(250);
-        if (await evaluate(`!!document.getElementById('login-form')`)) break;
-      }
+      await gotoLogin('登录页（' + username + '）');
       await evaluate(`(() => {
         const f = document.getElementById('login-form');
         f.username.value = ${JSON.stringify(username)};
@@ -2847,11 +2869,7 @@ try {
       localStorage.clear();
       return true;
     })()`);
-    await send(ws, 'Page.navigate', { url: APP });
-    for (let i = 0; i < 40; i++) {
-      await sleep(250);
-      if (await evaluate(`!!document.getElementById('login-form')`)) break;
-    }
+    await gotoLogin('登录页（只读账户）');
     await evaluate(`(() => {
       const f = document.getElementById('login-form');
       f.username.value = 'viewer1';
@@ -2912,7 +2930,9 @@ try {
   // Windows 上 edge.kill() 只杀掉启动器；真正的浏览器进程留在后台并继续占着调试端口
   try {
     if (process.platform === 'win32' && edge.pid) {
-      spawn('taskkill', ['/PID', String(edge.pid), '/T', '/F'], { stdio: 'ignore' });
+      // unref：异常退出时即使 Edge 僵住，taskkill 子进程也不能把 Node 主进程拖住
+      const killer = spawn('taskkill', ['/PID', String(edge.pid), '/T', '/F'], { stdio: 'ignore' });
+      killer.unref();
     } else {
       edge.kill();
     }
