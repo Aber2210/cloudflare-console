@@ -6,6 +6,7 @@
 //    私网/回环地址，并在请求时把解析结果钉死（防 DNS rebinding）。
 // 3. 冷却窗口只在实际投递成功后生效，避免「一次失败静默半小时」。
 'use strict';
+const clock = require('./clock');
 const store = require('./store');
 // GraphQL 走 cfRequest 而不是 cfCall：它返回 {data:...} 而非 {success:true,result:...}
 const { cfCall, cfRequest } = require('./cf');
@@ -72,10 +73,10 @@ const zonesCache = new Map();    // accId → { at, zones }
 
 async function zonesOf(accId, token) {
   const hit = zonesCache.get(accId);
-  if (hit && Date.now() - hit.at < SERIES_CACHE_TTL) return hit.zones;
+  if (hit && clock.now() - hit.at < SERIES_CACHE_TTL) return hit.zones;
   const r = await cfCall(token, 'GET', '/zones', { query: { per_page: 50 } });
   const zones = (r.result || []).map((z) => ({ id: z.id, name: z.name, status: z.status }));
-  zonesCache.set(accId, { at: Date.now(), zones });
+  zonesCache.set(accId, { at: clock.now(), zones });
   return zones;
 }
 
@@ -83,7 +84,7 @@ async function zonesOf(accId, token) {
 async function dailySeries(token, zoneTag, days = 8) {
   const key = `${zoneTag}|${days}`;
   const hit = seriesCache.get(key);
-  if (hit && Date.now() - hit.at < SERIES_CACHE_TTL) return hit.series;
+  if (hit && clock.now() - hit.at < SERIES_CACHE_TTL) return hit.series;
   if (seriesCache.size > 500) seriesCache.clear();
 
   const { query } = zoneDailyQuery(zoneTag, days,
@@ -107,7 +108,7 @@ async function dailySeries(token, zoneTag, days = 8) {
       s5xx,
     };
   });
-  seriesCache.set(key, { at: Date.now(), series });
+  seriesCache.set(key, { at: clock.now(), series });
   return series;
 }
 
@@ -136,7 +137,7 @@ async function evalCertExpiry(rule, zones, token, acc, errors) {
       });
     });
     if (soonest === null) return {};
-    const daysLeft = Math.floor((soonest - Date.now()) / 86400000);
+    const daysLeft = Math.floor((soonest - clock.now()) / 86400000);
     if (daysLeft <= rule.threshold) {
       return {
         item: {
@@ -199,7 +200,7 @@ async function evalWorkerErrors(rule, zones, token, acc) {
   const accountId = acc && acc.cfAccountId;
   if (!/^[a-f0-9]{32}$/i.test(String(accountId || ''))) return [];
 
-  const until = new Date();
+  const until = new Date(clock.now());
   const since = new Date(until.getTime() - 86400000);
   const fmt = (d) => d.toISOString().replace(/\.\d{3}Z$/, 'Z');
   // accountTag 已按 32 位十六进制校验过才拼进来（与 zoneTag 同样的处理）
@@ -254,17 +255,17 @@ const DEFAULT_COOLDOWN = 30 * 60 * 1000;
 
 /** 评估单条规则；force=true 时忽略冷却（用于「立即测试」） */
 async function evaluateRule(rule, { force = false } = {}) {
-  const startedAt = Date.now();
+  const startedAt = clock.now();
   const meta = ALERT_TYPES[rule.type];
   if (!meta) {
-    const result = { at: new Date().toISOString(), status: 'error', error: `未知规则类型 ${rule.type}`, count: 0, items: [] };
+    const result = { at: clock.iso(), status: 'error', error: `未知规则类型 ${rule.type}`, count: 0, items: [] };
     store.recordAlertRun(rule.id, { fired: false, result });
     return { ruleId: rule.id, ...result };
   }
 
   const accounts = targetAccounts(rule);
   if (!accounts.length) {
-    const result = { at: new Date().toISOString(), status: 'no-account', count: 0, items: [], messages: ['没有可用的（已验证）凭据'] };
+    const result = { at: clock.iso(), status: 'no-account', count: 0, items: [], messages: ['没有可用的（已验证）凭据'] };
     store.recordAlertRun(rule.id, { fired: false, result });
     return { ruleId: rule.id, ...result };
   }
@@ -310,7 +311,7 @@ async function evaluateRule(rule, { force = false } = {}) {
 
   const cooldown = Number.isFinite(rule.cooldownMs) ? rule.cooldownMs : DEFAULT_COOLDOWN;
   const lastFire = rule.lastFiredAt ? Date.parse(rule.lastFiredAt) : 0;
-  const inCooldown = !force && lastFire > 0 && (Date.now() - lastFire) < cooldown;
+  const inCooldown = !force && lastFire > 0 && (clock.now() - lastFire) < cooldown;
 
   let delivery = null;
   let fired = false;
@@ -328,7 +329,7 @@ async function evaluateRule(rule, { force = false } = {}) {
       threshold: rule.threshold,
       count: items.length,
       items: items.slice(0, MAX_ITEMS_IN_WEBHOOK),
-      at: new Date().toISOString(),
+      at: clock.iso(),
     };
     delivery = await deliver(rule, event);
     fired = delivery.ok === true;
@@ -343,14 +344,14 @@ async function evaluateRule(rule, { force = false } = {}) {
   else if (!delivery?.ok) status = 'delivery-failed';
 
   const result = {
-    at: new Date().toISOString(),
+    at: clock.iso(),
     status,
     count: items.length,
     items: items.slice(0, 10),
     errors: errors.slice(0, 5),
     delivery,
     truncatedZones,
-    elapsedMs: Date.now() - startedAt,
+    elapsedMs: clock.now() - startedAt,
   };
 
   store.recordAlertRun(rule.id, { fired, result });
@@ -383,7 +384,7 @@ async function runOnce({ ruleId = null, force = false } = {}) {
     return { busy: true, startedAt: got.startedAt, rules: [] };
   }
   const mine = got.token;
-  lastRunAt = new Date().toISOString();
+  lastRunAt = clock.iso();
   const results = [];
   try {
     const rules = ruleId

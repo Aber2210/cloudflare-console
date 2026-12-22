@@ -1,5 +1,6 @@
 // store/alerts.js — 告警规则持久化（alerts.json）与最近运行结果
 'use strict';
+const clock = require('../clock');
 const { randomId } = require('../crypto');
 const { ALERTS_FILE, readJson, writeJson } = require('./fsx');
 const { appendAlertEvent, ALERT_HISTORY_STATUSES } = require('./audit');
@@ -51,7 +52,7 @@ function addAlert(fields) {
     webhookUrl: fields.webhookUrl,
     cooldownMs: fields.cooldownMs,
     fireCount: 0,
-    createdAt: new Date().toISOString(),
+    createdAt: clock.iso(),
     lastCheckedAt: null,
     lastFiredAt: null,
     lastResult: null,
@@ -88,7 +89,7 @@ function removeAlert(id) {
 function recordAlertRun(id, { fired, result }) {
   const rec = findAlert(id);
   if (!rec) return null;
-  rec.lastCheckedAt = new Date().toISOString();
+  rec.lastCheckedAt = clock.iso();
   rec.lastResult = result;
   if (fired) {
     rec.lastFiredAt = rec.lastCheckedAt;

@@ -1,5 +1,6 @@
 // routes/audit-kv.js — 审计日志查询/导出/链校验与 KV 批量导出/导入/删除
 'use strict';
+const clock = require('../clock');
 const {
   KV_EXPORT_IDLE_MS, KV_EXPORT_TOTAL_LABEL, KV_EXPORT_TOTAL_MS, clientIp, json, readBody, readJsonBody, waitDrain,
 } = require('./http');
@@ -24,7 +25,7 @@ async function handle(ctx) {
       }
       const data = store.queryAudit({ ...auditFilters(url), limit: 5000, offset: 0 });
       const csv = store.auditToCsv(data.entries);
-      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+      const stamp = clock.iso().slice(0, 19).replace(/[:T]/g, '-');
       store.audit({
         action: 'audit-export', ip: clientIp(req), user: auth.user.username, size: data.entries.length,
       });
@@ -74,7 +75,7 @@ async function handle(ctx) {
       if (!cfAcc) return json(res, 400, { error: '该凭据没有解析出 Cloudflare 账户 ID，无法导出 KV' });
 
       const max = Math.min(Math.max(Number(url.searchParams.get('max')) || 2000, 1), 10000);
-      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+      const stamp = clock.iso().slice(0, 19).replace(/[:T]/g, '-');
       res.writeHead(200, {
         'Content-Type': 'application/x-ndjson; charset=utf-8',
         'Content-Disposition': `attachment; filename="kv-${nsId}-${stamp}.ndjson"`,
@@ -87,7 +88,7 @@ async function handle(ctx) {
       let abortReason = '';
       // b03 / N-07：单次 drain 的空闲超时挡不住"每隔几十秒读一点"的慢客户端——
       // 每次 drain 都会重置计时。这里再加一道**总时长**上限，与单次空闲超时互补。
-      const exportDeadline = Date.now() + KV_EXPORT_TOTAL_MS;
+      const exportDeadline = clock.now() + KV_EXPORT_TOTAL_MS;
       try {
         do {
           const query = { limit: 1000 };
@@ -96,7 +97,7 @@ async function handle(ctx) {
           const names = (page.result || []).map((k) => k && k.name).filter(Boolean);
           cursor = (page.result_info && page.result_info.cursor) || null;
           for (const key of names) {
-            if (Date.now() > exportDeadline) {
+            if (clock.now() > exportDeadline) {
               abortReason = `导出总时长超过 ${KV_EXPORT_TOTAL_LABEL}，已中断（已导出 ${count} 条）`;
               res.destroy();
               break;
@@ -123,11 +124,11 @@ async function handle(ctx) {
             if (!res.write(line)) {
               // b03 / N-07：等待上限取「空闲超时」与「导出剩余总时长」的较小者，
               // 否则一个只暂停不关闭的客户端会让循环永远停在 waitDrain 里，总时长上限根本轮不到判断。
-              const remain = exportDeadline - Date.now();
+              const remain = exportDeadline - clock.now();
               const wait = Math.max(500, Math.min(KV_EXPORT_IDLE_MS, remain));
               const why = await waitDrain(res, wait);
               if (why === 'timeout') {
-                abortReason = Date.now() >= exportDeadline
+                abortReason = clock.now() >= exportDeadline
                   ? `导出总时长超过 ${KV_EXPORT_TOTAL_LABEL}，已中断（已导出 ${count} 条）`
                   : `客户端 ${Math.round(wait / 1000)} 秒未读取，已断开`;
                 res.destroy();

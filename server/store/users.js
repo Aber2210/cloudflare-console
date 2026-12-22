@@ -1,5 +1,6 @@
 // store/users.js — 多用户账户、角色与细粒度 scope（凭据/域名/写区域）
 'use strict';
+const clock = require('../clock');
 const { hashPasswordAsync, randomId, SCRYPT_N } = require('../crypto');
 const { USERS_FILE, readJson, writeJson } = require('./fsx');
 const { getConfig, saveConfig } = require('./config');
@@ -32,7 +33,7 @@ function loadUsers() {
       sessionVersion: cfg.sessionVersion,
       mustChangePassword: !!cfg.mustChangePassword,
       disabled: false,
-      createdAt: cfg.createdAt || new Date().toISOString(),
+      createdAt: cfg.createdAt || clock.iso(),
       lastLoginAt: null,
     }];
     writeJson(USERS_FILE, users);
@@ -42,7 +43,7 @@ function loadUsers() {
     for (const k of ['passSalt', 'passHash', 'passN', 'mustChangePassword']) {
       if (k in cfg) { delete cfg[k]; changed = true; }
     }
-    cfg.usersMigratedAt = new Date().toISOString();
+    cfg.usersMigratedAt = clock.iso();
     if (changed || !cfg.usersMigratedAt) saveConfig();
     console.log(`[cf-console] 已将管理员 ${users[0].username} 迁移到多用户存储（users.json）`);
   } else if (!Array.isArray(users)) {
@@ -155,7 +156,7 @@ async function addUser({ username, password, role, accountIds, scope }) {
     mustChangePassword: true, // 新账号首次登录必须改密
     disabled: false,
     scope: normalizeScope(scope, accountIds),
-    createdAt: new Date().toISOString(),
+    createdAt: clock.iso(),
     lastLoginAt: null,
   };
   loadUsers().push(u);
@@ -237,7 +238,7 @@ function bumpUserSession(id) {
 function touchLogin(id) {
   const u = findUserById(id);
   if (!u) return;
-  u.lastLoginAt = new Date().toISOString();
+  u.lastLoginAt = clock.iso();
   saveUsers();
 }
 

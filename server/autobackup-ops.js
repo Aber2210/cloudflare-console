@@ -1,11 +1,12 @@
 // autobackup-ops.js — 自动备份的对象清理与命名时间戳（S3 / WebDAV 各自口径）
 'use strict';
+const clock = require('./clock');
 const s3 = require('./s3');
 const webdav = require('./webdav');
 const { KEY_RE, MAX_LIST_PAGES } = require('./autobackup-config');
 
 function stamp() {
-  const d = new Date();
+  const d = new Date(clock.now());
   const p = (n, w = 2) => String(n).padStart(w, '0');
   return `${d.getUTCFullYear()}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}-` +
     `${p(d.getUTCHours())}${p(d.getUTCMinutes())}${p(d.getUTCSeconds())}${p(d.getUTCMilliseconds(), 3)}`;

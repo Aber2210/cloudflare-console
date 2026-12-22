@@ -1,5 +1,6 @@
 // store/fsx.js — 数据目录、原子写、多文件事务写与损坏恢复（store 的持久化内核）
 'use strict';
+const clock = require('../clock');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -54,7 +55,7 @@ function readJson(file, fallback) {
   } catch (e) {
     const name = path.basename(file);
     const bakFile = `${file}.bak`;
-    const corrupt = `${file}.corrupt-${Date.now()}`;
+    const corrupt = `${file}.corrupt-${clock.now()}`;
     try { fs.copyFileSync(file, corrupt); fs.chmodSync(corrupt, 0o600); } catch { /* 尽力而为 */ }
 
     // 尝试上一版；把"没有 .bak"和".bak 也坏了"分开记，错误信息才能说得准
@@ -76,7 +77,7 @@ function readJson(file, fallback) {
       } catch { /* 重建失败不阻断：本次进程内仍然可用，只是下次启动还会再走一次恢复 */ }
       recoveries.push({
         file: name,
-        at: new Date().toISOString(),
+        at: clock.iso(),
         corrupt: path.basename(corrupt),
         fromBackup: true,
         rebuilt,

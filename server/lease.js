@@ -1,6 +1,6 @@
 // lease.js — 带所有者令牌 + 单调时钟的进程内互斥租约（alerts / autobackup / logforward 共用）
 'use strict';
-const { monoMs } = require('./util');
+const clock = require('./clock');
 
 /**
  * F12/R2-5：纯布尔锁遇到卡住的运行会永久锁死，三处原本各自抄了一份
@@ -24,7 +24,7 @@ function createLease(label, { staleNote = '强制释放互斥锁' } = {}) {
     /** 尝试获取租约；busy 时返回当前持有者的 startedAt 与已持有时长，便于调用方提示/判 409 */
     tryAcquire(leaseMs) {
       if (held) {
-        const age = monoMs() - since;
+        const age = clock.monoMs() - since;
         if (age < leaseMs) return { busy: true, age, startedAt };
         console.error(
           `[${label}] stale lease released (owner=${seq}, age=${Math.round(age / 1000)}s)，${staleNote}`
@@ -32,8 +32,8 @@ function createLease(label, { staleNote = '强制释放互斥锁' } = {}) {
       }
       const token = ++seq;
       held = true;
-      since = monoMs();
-      startedAt = Date.now();
+      since = clock.monoMs();
+      startedAt = clock.now();
       return { busy: false, token, startedAt };
     },
 

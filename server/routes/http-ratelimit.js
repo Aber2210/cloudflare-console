@@ -1,5 +1,6 @@
 // routes/http-ratelimit.js — 写操作令牌桶与登录失败限流（双维度 + 网段兜底 + 纯用户维度 + TTL 清理）
 'use strict';
+const clock = require('../clock');
 const net = require('node:net');
 
 // 写操作限流：登录有自己的双维度限流，但登录之后的写入（代理转发、导出、批量操作、R2 上传）
@@ -108,7 +109,7 @@ function globalKeyOf(ip) {
 }
 
 const cleanupTimer = setInterval(() => {
-  const now = Date.now();
+  const now = clock.now();
   for (const [k, v] of attempts) {
     if ((!v.lockedUntil || v.lockedUntil < now) && now - v.last > 10 * 60 * 1000) attempts.delete(k);
   }

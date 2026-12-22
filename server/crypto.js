@@ -1,5 +1,6 @@
 // crypto.js — 密码哈希 / 令牌加密 / 会话签名（零依赖，node:crypto）
 'use strict';
+const clock = require('./clock');
 const crypto = require('node:crypto');
 
 // scrypt 参数：OWASP 建议 N>=2^15；此处默认 2^16（约 300-400ms/次），可用 SCRYPT_N 覆盖
@@ -260,7 +261,7 @@ function b64urlDecode(str) {
 }
 
 function signSession(payload, secret, ttlMs) {
-  const body = { ...payload, iat: Date.now(), exp: Date.now() + ttlMs };
+  const body = { ...payload, iat: clock.now(), exp: clock.now() + ttlMs };
   const data = b64url(JSON.stringify(body));
   const sig = b64url(crypto.createHmac('sha256', secret).update(data).digest());
   return `${data}.${sig}`;
@@ -283,7 +284,7 @@ function verifySession(token, secret) {
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
   try {
     const payload = JSON.parse(b64urlDecode(data).toString('utf8'));
-    if (!payload.exp || payload.exp < Date.now()) return null;
+    if (!payload.exp || payload.exp < clock.now()) return null;
     return payload;
   } catch {
     return null;

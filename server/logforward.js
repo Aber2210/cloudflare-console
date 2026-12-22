@@ -14,6 +14,7 @@
 // 4. **SSRF 防护与告警同款**：默认只允许 https 公网地址；解析结果钉住后再连接
 //    （防 DNS rebinding）。私网/回环地址造成的禁用会体现在状态接口里，而不是静默丢包。
 'use strict';
+const clock = require('./clock');
 const nodeCrypto = require('node:crypto');
 const net = require('node:net');
 const dns = require('node:dns');
@@ -204,7 +205,7 @@ async function flush() {
       if (r.ok) {
         stats.sent += batch.length;
         stats.batches += 1;
-        lastSentAt = new Date().toISOString();
+        lastSentAt = clock.iso();
         lastStatus = r.status;
         lastError = '';
         backoff = BACKOFF_START;
@@ -233,7 +234,7 @@ function emit(kind, data) {
       queue.shift();
       stats.dropped++;
     }
-    queue.push({ kind, at: new Date().toISOString(), seq: ++seq, data });
+    queue.push({ kind, at: clock.iso(), seq: ++seq, data });
     if (BATCH > 1 && queue.length < BATCH) {
       scheduleFlush(); // 没攒够就等一小会，别让最后几条一直滞留
       return;

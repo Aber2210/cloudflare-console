@@ -1,5 +1,6 @@
 // routes/ops.js — 域名批量操作、日志外发状态、告警规则/历史、Zone 流量分析
 'use strict';
+const clock = require('../clock');
 const {
   clientIp, json, mapLimit, readJsonBody,
 } = require('./http');
@@ -15,7 +16,7 @@ const { zoneDailyQuery, assertGraphqlOk } = require('../graphql');
 
 /** 告警评估忙碌时的统一 409 响应（F15：不能回 200 + 空结果伪装成"评估完成"） */
 function busyJson(res, r) {
-  const secs = Math.max(1, Math.round((Date.now() - (r.startedAt || Date.now())) / 1000));
+  const secs = Math.max(1, Math.round((clock.now() - (r.startedAt || clock.now())) / 1000));
   return json(res, 409, { error: `上一轮评估仍在进行（已 ${secs} 秒），请稍后再试` });
 }
 
@@ -172,7 +173,7 @@ async function handle(ctx) {
           ruleId: qs.get('ruleId') || '', status: qs.get('status') || '', limit: 5000, offset: 0,
         });
         const csv = store.alertHistoryToCsv(data.entries);
-        const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+        const stamp = clock.iso().slice(0, 19).replace(/[:T]/g, '-');
         store.audit({
           action: 'alert-history-export', ip: clientIp(req), user: auth.user.username,
           size: data.entries.length,

@@ -1,5 +1,6 @@
 // routes/http-probe.js — 数据目录可写探测（后台每 60s 一次，/ready 读缓存；?deep=1 才同步测）
 'use strict';
+const clock = require('../clock');
 const fs = require('node:fs');
 const path = require('node:path');
 const store = require('../store');
@@ -21,10 +22,10 @@ function runProbe() {
       // 而 unlink 失败与写权限无关——曾经"写完就删"，结果在带 safe-delete 钩子/杀毒扫描的
       // 环境里删除报错，结论就被判成"不可写"，反而比不检查更误导。
       // 固定文件名 + 覆盖写还有个好处：不会每次探测都制造一个新文件。
-      await fs.promises.writeFile(file, String(Date.now()), { mode: 0o600 });
-      probeState = { at: Date.now(), ok: true, error: null };
+      await fs.promises.writeFile(file, String(clock.now()), { mode: 0o600 });
+      probeState = { at: clock.now(), ok: true, error: null };
     } catch (e) {
-      probeState = { at: Date.now(), ok: false, error: String(e.code || e.message) };
+      probeState = { at: clock.now(), ok: false, error: String(e.code || e.message) };
     }
     return probeState;
   })();

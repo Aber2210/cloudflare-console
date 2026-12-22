@@ -1,5 +1,6 @@
 // routes/backup.js — 备份导出/检查/恢复与定时自动备份（仅管理员）
 'use strict';
+const clock = require('../clock');
 const {
   clientIp, json, readJsonBody,
 } = require('./http');
@@ -20,7 +21,7 @@ async function handle(ctx) {
       try { pkg = await backup.exportPackage(body.passphrase); }
       catch (e) { return json(res, e.status || 400, { error: e.message }); }
       const text = JSON.stringify(pkg, null, 2);
-      const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '');
+      const stamp = clock.iso().slice(0, 16).replace(/[:T]/g, '');
       store.audit({
         action: 'backup-export', ip: clientIp(req), user: auth.user.username,
         users: pkg.counts.users, accounts: pkg.counts.accounts, alerts: pkg.counts.alerts,

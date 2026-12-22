@@ -12,6 +12,7 @@ process.env.DATA_DIR = tmp;
 process.env.PORT = '0';
 process.env.ADMIN_USER = 'runtime';
 process.env.ADMIN_PASSWORD = 'Runtime-test-pass-123';
+process.env.WRITE_RATE_PER_MIN = '120';
 
 let failed = 0;
 const check = (name, ok, extra = '') => {
@@ -48,6 +49,52 @@ if (inst) {
   let second = true;
   try { await inst.close(); } catch { second = false; }
   check('close() 可重复调用（幂等）', second);
+}
+
+// ===== 时钟可注入：固定/推进时间控制租约、会话过期与写令牌桶 =====
+{
+  const clock = require('../server/clock.js');
+  const { createLease } = require('../server/lease.js');
+  const cryptoMod = require('../server/crypto.js');
+  const ratelimit = require('../server/routes/http-ratelimit.js');
+  let fakeNow = 1700000000000;
+  let fakeMono = 1000;
+  clock.setClock({ now: () => fakeNow, monoMs: () => fakeMono });
+  try {
+    check('注入时钟：now()/monoMs()/iso() 返回注入值',
+      clock.now() === fakeNow && clock.monoMs() === fakeMono && clock.iso() === new Date(fakeNow).toISOString());
+
+    const lease = createLease('runtime-test');
+    const a = lease.tryAcquire(1000);
+    check('注入时钟：首次获取租约成功', !a.busy && lease.held && a.startedAt === fakeNow);
+    fakeNow += 500; fakeMono += 500;
+    const busy = lease.tryAcquire(1000);
+    check('注入时钟：租约未过期时返回 busy 且带 startedAt', busy.busy === true && busy.startedAt === a.startedAt);
+    fakeNow += 600; fakeMono += 600;
+    const b = lease.tryAcquire(1000);
+    check('注入时钟：推进单调时钟超过租约后可接管（新令牌）', !b.busy && b.token !== a.token);
+    check('注入时钟：被接管的旧令牌释放不生效', lease.release(a.token) === false && lease.held === true);
+    check('注入时钟：当前持有者释放后解锁', lease.release(b.token) === true && lease.held === false);
+
+    const tok = cryptoMod.signSession({ u: 'rt-user', sv: 'sv1' }, 'rt-secret', 1000);
+    check('注入时钟：会话在有效期内通过', !!cryptoMod.verifySession(tok, 'rt-secret'));
+    fakeNow += 1001;
+    check('注入时钟：推进超过 TTL 后会话语义过期', cryptoMod.verifySession(tok, 'rt-secret') === null);
+
+    fakeNow = 1700000000000;
+    let okCount = 0;
+    for (let i = 0; i < 120; i++) {
+      if (ratelimit.takeWriteTokens('198.51.100.7', 'rt-token-user', fakeNow)) okCount += 1;
+    }
+    const over = ratelimit.takeWriteTokens('198.51.100.7', 'rt-token-user', fakeNow);
+    check('注入时钟：写令牌桶用尽后拒绝（120 次后）', okCount === 120 && over === false, `ok=${okCount} over=${over}`);
+    fakeNow += 60000;
+    check('注入时钟：注入时钟前进 60s 后令牌桶回填',
+      ratelimit.takeWriteTokens('198.51.100.7', 'rt-token-user', fakeNow) === true);
+  } finally {
+    clock.resetClock();
+  }
+  check('resetClock 后恢复系统时钟', Math.abs(clock.now() - Date.now()) < 5000 && clock.monoMs() > 0);
 }
 
 fs.rmSync(tmp, { recursive: true, force: true });

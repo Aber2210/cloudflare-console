@@ -4,6 +4,7 @@
 // 评估器（证书/流量/5xx/Worker）仍留在 alerts.js，避免投递细节与规则逻辑互相牵扯。
 // 安全模型：默认拒绝私网/回环目标，解析结果钉住（防 DNS rebinding）；见 assertWebhookUrl。
 'use strict';
+const clock = require('./clock');
 const nodeCrypto = require('node:crypto');
 const net = require('node:net');
 const dns = require('node:dns');
@@ -169,12 +170,12 @@ function retryDelay(attempt) {
 async function runRetry(snapshot, event, attempt) {
   let d;
   try {
-    d = await deliver(snapshot, { ...event, attempt, retriedAt: new Date().toISOString() });
+    d = await deliver(snapshot, { ...event, attempt, retriedAt: clock.iso() });
   } catch (e) {
     d = { ok: false, status: 0, error: e.message };
   }
   const result = {
-    at: new Date().toISOString(),
+    at: clock.iso(),
     status: d.ok ? 'ok' : 'delivery-failed',
     count: event.count,
     items: (event.items || []).slice(0, 10),
@@ -203,14 +204,14 @@ function scheduleRetry(rule, event, attempt) {
     runRetry(snapshot, event, attempt).catch((e) => console.error('[alerts] 重试异常:', e.message));
   }, delay);
   if (timer.unref) timer.unref();
-  pendingRetries.set(id, { ruleId: rule.id, attempt, nextAt: Date.now() + delay, timer });
+  pendingRetries.set(id, { ruleId: rule.id, attempt, nextAt: clock.now() + delay, timer });
 }
 
 /** 测试与运维用：当前排队中的重试 */
 function pendingRetryInfo() {
   return [...pendingRetries.entries()].map(([id, v]) => ({
     deliveryId: id, ruleId: v.ruleId, attempt: v.attempt,
-    inMs: Math.max(0, v.nextAt - Date.now()),
+    inMs: Math.max(0, v.nextAt - clock.now()),
   }));
 }
 

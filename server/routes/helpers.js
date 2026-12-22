@@ -1,5 +1,6 @@
 // routes/helpers.js — 路由层通用业务助手：参数校验、审计过滤、批量动作/告警校验、受限域名列表聚合、密码策略
 'use strict';
+const clock = require('../clock');
 const nodeCrypto = require('node:crypto');
 const { httpError } = require('../util');
 const store = require('../store');
@@ -131,7 +132,7 @@ function zoneListCacheKey(user, accId, url, page, perPage) {
 
 /** 超过上限时淘汰最旧（Map 的插入序就是最旧→最新）；过期项由读取侧按 TTL 判定，不在每次插入时全扫 */
 function zoneListCacheSet(key, payload) {
-  const now = Date.now();
+  const now = clock.now();
   while (zoneListCache.size >= ZONE_LIST_CACHE_MAX) {
     const oldest = zoneListCache.keys().next().value;
     if (oldest === undefined) break;
@@ -183,7 +184,7 @@ async function sendRestrictedZoneList(res, { user, accId, apiPath, token, url })
   const hit = zoneListCache.get(cacheKey);
   // b04 / N-02：恢复备份会整库换掉用户与授权（store.reloadState 递增 stateEpoch），
   // 但这份缓存是 process 级的、不知道状态已经换代——旧实现会在 30 秒内继续回放旧授权视图。
-  if (hit && hit.epoch === store.getStateEpoch() && Date.now() - hit.at <= ZONE_LIST_CACHE_TTL) {
+  if (hit && hit.epoch === store.getStateEpoch() && clock.now() - hit.at <= ZONE_LIST_CACHE_TTL) {
     return writePayload(hit.payload);
   }
   if (hit && hit.epoch !== store.getStateEpoch()) zoneListCache.delete(cacheKey);

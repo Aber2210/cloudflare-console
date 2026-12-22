@@ -1,5 +1,6 @@
 // store/jsonl.js — 追加型 JSONL：按尺寸轮转、哈希链与审计锚点、分片读取缓存
 'use strict';
+const clock = require('../clock');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -108,7 +109,7 @@ function getAuditAnchor() {
   if (fs.existsSync(AUDIT_FILE)) {
     try {
       const { entries, tail } = countLinesAndTail(AUDIT_FILE);
-      auditAnchor = { entries, tail, at: new Date().toISOString() };
+      auditAnchor = { entries, tail, at: clock.iso() };
       writeAuditAnchor();
       console.error(`[store] 审计锚点缺失，已按现有 audit.jsonl 回填（${entries} 条）——此前是否被截断无从判断`);
       return auditAnchor;
@@ -258,7 +259,7 @@ function appendJsonl(file, rec, { maxBytes, keep, tag }) {
       // 锚点暂时落后不会造成假阳性（只会让极短窗口内的截断暂时看不见）。
       anchor.entries += 1;
       anchor.tail = built.h;
-      anchor.at = new Date().toISOString();
+      anchor.at = clock.iso();
       anchorDirty = true;
       scheduleAnchorFlush();
     }

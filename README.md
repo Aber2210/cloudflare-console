@@ -74,7 +74,7 @@ docker logs cloudflare-console | grep -A3 "初始管理员"
 ```bash
 node server/index.js      # 零依赖，无需 npm install
 npm test                  # 850 项冒烟测试（内置 CF 桩、S3 桩与 Webhook 接收端，离线可跑；--grep <正则> 可聚焦断言）
-npm run check             # 语法检查 + 运行时自检（入口可导入/随机端口）
+npm run check             # 语法检查 + 运行时自检（入口可导入/随机端口、时钟注入）
 npm run deploy:check      # 部署面自检（Dockerfile / compose / .env.example / README / 代码是否对齐）
 ```
 

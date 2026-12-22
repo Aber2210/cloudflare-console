@@ -1,5 +1,6 @@
 // store/accounts.js — 凭据（Token 密文信封 / R2 S3 凭据）与用户-凭据/域名访问判定
 'use strict';
+const clock = require('../clock');
 const { encryptText, decryptText, randomId } = require('../crypto');
 const { ACCOUNTS_FILE, readJson, writeJson } = require('./fsx');
 const { getEncKey } = require('./config');
@@ -58,7 +59,7 @@ function addAccount({ name, token, cfAccountId, cfAccountName, email }) {
     email: email || null,
     token: enc,
     verified: false,
-    createdAt: new Date().toISOString(),
+    createdAt: clock.iso(),
   };
   loadAccounts().push(acc);
   saveAccounts();
@@ -155,7 +156,7 @@ function setVerified(id, verified) {
   const acc = findRaw(id);
   if (!acc) return null;
   acc.verified = !!verified;
-  acc.verifiedAt = verified ? new Date().toISOString() : null;
+  acc.verifiedAt = verified ? clock.iso() : null;
   saveAccounts();
   return acc.verified;
 }
@@ -171,7 +172,7 @@ function setR2Creds(id, { accessKeyId, secretAccessKey, endpoint }) {
     accessKeyId,
     secret: encryptText(secretAccessKey, getEncKey(), `${id}:r2`),
     endpoint: endpoint || null,
-    addedAt: new Date().toISOString(),
+    addedAt: clock.iso(),
   };
   saveAccounts();
   return publicAccount(acc);

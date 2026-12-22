@@ -1,5 +1,6 @@
 // store/config.js — config.json 装载/损坏恢复、密钥派生缓存与状态代数（stateEpoch）
 'use strict';
+const clock = require('../clock');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const {
@@ -113,7 +114,7 @@ function assertConfigPresentOrRecoverable() {
     writeJson(CONFIG_FILE, bakCfg);
     pushRecovery({
       file: 'config.json',
-      at: new Date().toISOString(),
+      at: clock.iso(),
       corrupt: null,
       fromBackup: true,
       rebuilt: true,
@@ -159,7 +160,7 @@ function loadConfig() {
       encKey: process.env.ENCRYPTION_KEY || crypto.randomBytes(32).toString('hex'),
       sessionVersion: randomId(12),
       mustChangePassword: generated,
-      createdAt: new Date().toISOString(),
+      createdAt: clock.iso(),
     };
     writeJson(CONFIG_FILE, config);
     if (generated) {

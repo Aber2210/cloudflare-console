@@ -1,6 +1,7 @@
 // util.js — 跨模块共用的小工具（单一实现，避免逐字复制后各自漂移）
 'use strict';
 const net = require('node:net');
+const clock = require('./clock');
 
 // 应用版本号的唯一来源：package.json。服务端经 /login 与 /me 下发给前端渲染，
 // 避免页脚/设置卡片再各自写一份字面量（改版本时总会漏掉一处）。
@@ -35,9 +36,9 @@ function clampInt(v, min, max, def) {
   return Math.min(Math.max(n, min), max);
 }
 
-/** 单调毫秒：墙钟回拨不会让"卡住的运行"误判租约或永远释放不掉 */
+/** 单调毫秒：墙钟回拨不会让"卡住的运行"误判租约或永远释放不掉（委托 clock.monoMs，可注入） */
 function monoMs() {
-  return Number(process.hrtime.bigint() / 1000000n);
+  return clock.monoMs();
 }
 
 /**

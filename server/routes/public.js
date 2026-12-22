@@ -1,5 +1,6 @@
 // routes/public.js — 公开端点：健康/就绪、登录、R2 下载票据、匿名指标（鉴权前）
 'use strict';
+const clock = require('../clock');
 const {
   APP_ENV, GLOBAL_MAX_FAILS, GLOBAL_WINDOW_MS, HINTS_ENABLED, LOCK_MS, MAX_FAILS, SESSION_TTL, USER_FAILS_MAX, USER_WINDOW_MS, attempts, clientIp, getAuth, globalFails, globalKeyOf, json, markRecoveriesAudited, metricsBody, probeSnapshot, readJsonBody, runProbe, safeEqual, userFails, wasRecoveriesAudited,
 } = require('./http');
@@ -34,7 +35,7 @@ async function handle(ctx) {
         dataDir: writable,   // 如实报告，但不据此改状态码
         version: 2,
         uptimeSec: Math.round(process.uptime()),
-        time: new Date().toISOString(),
+        time: clock.iso(),
       });
     }
 
@@ -69,10 +70,10 @@ async function handle(ctx) {
           writable: probe.ok,
           mode: deep ? 'probe' : 'cached',
           error: permErr || probe.error,
-          checkedAt: new Date(probe.at || Date.now()).toISOString(),
+          checkedAt: new Date(probe.at || clock.now()).toISOString(),
         },
         uptimeSec: Math.round(process.uptime()),
-        time: new Date().toISOString(),
+        time: clock.iso(),
       });
     }
 
@@ -86,7 +87,7 @@ async function handle(ctx) {
       // 全局兜底：防止分布式爆破。**它只决定"失败响应回什么"**——判定必须在口令校验
       // 之后（见下面的 g.fails 分支），否则正确口令也会被一起拒掉，等于谁都能用 40 次
       // 失败锁死全体用户的登录入口（F3）。
-      const now = Date.now();
+      const now = clock.now();
       const gkey = globalKeyOf(ip);
       let g = globalFails.get(gkey);
       if (!g || now - g.windowStart > GLOBAL_WINDOW_MS) {

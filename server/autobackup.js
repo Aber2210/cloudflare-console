@@ -13,6 +13,7 @@
 // AUTOBACKUP_PASSPHRASE / AUTOBACKUP_PASSPHRASE_FILE 注入后，卷里没有口令，
 // 拷走整卷也解不开已经推到对象存储的那些包。
 'use strict';
+const clock = require('./clock');
 const s3 = require('./s3');
 const webdav = require('./webdav');
 const store = require('./store');
@@ -282,7 +283,7 @@ async function runOnce(meta = {}) {
   const got = runLease.tryAcquire(leaseMs(st));
   if (got.busy) throw httpError(409, '已有备份任务在进行，请稍后再试');
   const mine = got.token;
-  const started = Date.now();
+  const started = clock.now();
   const trigger = meta.trigger || 'manual';
   try {
     const missing = readiness(st);
@@ -313,9 +314,9 @@ async function runOnce(meta = {}) {
     }
 
     const rec = {
-      at: new Date().toISOString(), ok: true, key,
+      at: clock.iso(), ok: true, key,
       target: st.target,
-      bytes: Buffer.byteLength(text, 'utf8'), elapsedMs: Date.now() - started,
+      bytes: Buffer.byteLength(text, 'utf8'), elapsedMs: clock.now() - started,
       trigger, pruned,
     };
     // lastRun 回写到当前活状态（不是快照），其余配置字段保持管理员刚刚保存的新值
@@ -329,8 +330,8 @@ async function runOnce(meta = {}) {
     return { ...rec, counts: pkg.counts };
   } catch (e) {
     const rec = {
-      at: new Date().toISOString(), ok: false, error: String(e.message || '').slice(0, 300),
-      elapsedMs: Date.now() - started, trigger,
+      at: clock.iso(), ok: false, error: String(e.message || '').slice(0, 300),
+      elapsedMs: clock.now() - started, trigger,
     };
     try {
       const live = load();
@@ -390,7 +391,7 @@ function nextRunAt() {
   const ms = st.intervalHours * 3600 * 1000;
   const lastAt = st.lastRun && st.lastRun.at ? Date.parse(st.lastRun.at) : NaN;
   // 与 schedule() 保持同一套口径：到点即触发时，"下次"就是从此刻起算
-  const at = Number.isFinite(lastAt) ? Math.max(lastAt + ms, Date.now()) : Date.now() + ms;
+  const at = Number.isFinite(lastAt) ? Math.max(lastAt + ms, clock.now()) : clock.now() + ms;
   return new Date(at).toISOString();
 }
 
@@ -405,7 +406,7 @@ function schedule() {
   // 关键：剩余的等待时间要按「上次运行 + 周期」算，而不是每次启动都重新等一个完整周期。
   // 否则一个每天重启一次的容器 + 24 小时间隔，会永远等不到第一次备份。
   const lastAt = st.lastRun && st.lastRun.at ? Date.parse(st.lastRun.at) : NaN;
-  const wait = Number.isFinite(lastAt) ? Math.max(0, lastAt + ms - Date.now()) : ms;
+  const wait = Number.isFinite(lastAt) ? Math.max(0, lastAt + ms - clock.now()) : ms;
 
   const arm = (delay) => {
     timer = setTimeout(async () => {

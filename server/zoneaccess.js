@@ -6,6 +6,7 @@
 //   · 命中缓存 ⇒ 0 次网络调用（列表类页面会通过 prime() 预热）
 //   · 未命中   ⇒ 一次 GET /zones/:id，失败则**拒绝**（fail-closed，绝不因为查不到就放行）
 'use strict';
+const clock = require('./clock');
 const store = require('./store');
 const { cfCall } = require('./cf');
 const { envNum } = require('./util');
@@ -24,7 +25,7 @@ const cache = new Map();
 const lookupBuckets = new Map();
 
 function takeLookupBudget(accId) {
-  const now = Date.now();
+  const now = clock.now();
   let b = lookupBuckets.get(accId);
   if (!b || now - b.start >= LOOKUP_WINDOW_MS) {
     b = { start: now, count: 0 };
@@ -37,7 +38,7 @@ function takeLookupBudget(accId) {
 }
 
 function remember(key, name) {
-  cache.set(key, { name, at: Date.now() });
+  cache.set(key, { name, at: clock.now() });
   evictIfNeeded();
 }
 
@@ -57,7 +58,7 @@ function evictIfNeeded() {
 /** 缓存预热：任何拿到 zone 列表的地方都应调用，避免逐个 id 反查 */
 function prime(accId, zones) {
   if (!Array.isArray(zones)) return;
-  const now = Date.now();
+  const now = clock.now();
   for (const z of zones) {
     if (!z || !z.id || !z.name) continue;
     cache.set(cacheKey(accId, String(z.id).toLowerCase()), { name: String(z.name).toLowerCase(), at: now });
@@ -87,7 +88,7 @@ async function nameOf(accId, zoneId) {
   const hit = cache.get(key);
   if (hit) {
     const ttl = hit.name ? TTL_MS : NEG_TTL_MS;
-    if (Date.now() - hit.at < ttl) return hit.name;
+    if (clock.now() - hit.at < ttl) return hit.name;
   }
 
   let token;

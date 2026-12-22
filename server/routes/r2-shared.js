@@ -1,5 +1,6 @@
 // routes/r2-shared.js — R2 域共用助手：S3 兼容常量、桶生命周期/自定义域、对象流式下载与票据
 'use strict';
+const clock = require('../clock');
 const nodeCrypto = require('node:crypto');
 const { pipeline } = require('node:stream');
 const { envInt } = require('../util');
@@ -314,7 +315,7 @@ function ticketSig(accId, bucket, key, exp) {
 }
 
 function makeTicket(accId, bucket, key) {
-  const exp = Date.now() + R2_TICKET_TTL;
+  const exp = clock.now() + R2_TICKET_TTL;
   return `${exp}.${ticketSig(accId, bucket, key, exp)}`;
 }
 
@@ -322,7 +323,7 @@ function checkTicket(accId, bucket, key, ticket) {
   const m = /^(\d{13,16})\.([A-Za-z0-9_-]{20,64})$/.exec(String(ticket || ''));
   if (!m) return false;
   const exp = Number(m[1]);
-  if (!(exp > Date.now())) return false;
+  if (!(exp > clock.now())) return false;
   const expect = ticketSig(accId, bucket, key, exp);
   const a = Buffer.from(m[2], 'utf8');
   const b = Buffer.from(expect, 'utf8');

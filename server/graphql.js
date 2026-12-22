@@ -4,10 +4,11 @@
 // 并对 GraphQL errors 做各自的错误处理。集中到这里：日期字面量只在服务端生成，
 // 上游错误统一抛错（不允许被当作"0 流量/空序列"缓存）。
 'use strict';
+const clock = require('./clock');
 
 /** 日粒度窗口：until=现在、since=until-(days-1) 天；日期为 UTC YYYY-MM-DD */
 function dayWindow(days) {
-  const until = new Date();
+  const until = new Date(clock.now());
   const since = new Date(until.getTime() - (days - 1) * 86400000);
   const fmt = (d) => d.toISOString().slice(0, 10);
   return { since, until, fmt, sinceDay: fmt(since), untilDay: fmt(until) };

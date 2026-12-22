@@ -4,6 +4,7 @@
 // 本文件只保留「与顺序相关」的安全中间件：首登强制改密、写操作限流、只读角色/写区域、
 // 细粒度凭据授权，以及统一异常处理与慢请求日志。
 'use strict';
+const clock = require('./clock');
 const { URL } = require('node:url');
 const store = require('./store');
 const { randomId } = require('./crypto');
@@ -14,7 +15,7 @@ const {
 const { publicRoutes, PROTECTED_ROUTES } = require('./routes');
 
 async function handleApi(req, res, parsedUrl = null) {
-  const startedAt = Date.now();
+  const startedAt = clock.now();
   const url = parsedUrl || new URL(req.url, 'http://localhost');
   const p = url.pathname.replace(/^\/api/, '') || '/';
   const method = req.method.toUpperCase();
@@ -44,7 +45,7 @@ async function handleApi(req, res, parsedUrl = null) {
     // 写操作节流（登录有独立的双维度限流；这里管的是登录之后的写）
     // F2：IP 与用户两个维度都取 token，任一耗尽即 429
     if (method !== 'GET' && method !== 'HEAD' && p !== '/logout') {
-      if (!takeWriteTokens(clientIp(req), auth.user.id, Date.now())) {
+      if (!takeWriteTokens(clientIp(req), auth.user.id, clock.now())) {
         return json(res, 429, { error: '写操作过于频繁，请稍后重试' }, {
           'Retry-After': String(Math.ceil(60000 / WRITE_RATE_PER_MIN)),
         });
@@ -98,7 +99,7 @@ async function handleApi(req, res, parsedUrl = null) {
     }
     return json(res, status, { error: e.message || '请求失败' });
   } finally {
-    const ms = Date.now() - startedAt;
+    const ms = clock.now() - startedAt;
     if (ms > 1500) console.log(`[slow] ${method} ${p} ${ms}ms`);
   }
 }

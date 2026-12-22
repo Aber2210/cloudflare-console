@@ -1,5 +1,6 @@
 // store/audit.js — 审计日志与告警历史：写入、服务端过滤查询（含短缓存）与 CSV 导出
 'use strict';
+const clock = require('../clock');
 const fs = require('node:fs');
 const path = require('node:path');
 const { AUDIT_FILE, ALERT_HISTORY_FILE } = require('./fsx');
@@ -27,7 +28,7 @@ function emitAuditSink(kind, rec) {
 
 // ---------- 审计日志 ----------
 function audit(entry) {
-  const rec = { ts: new Date().toISOString(), ...entry };
+  const rec = { ts: clock.iso(), ...entry };
   appendJsonl(AUDIT_FILE, rec, { maxBytes: AUDIT_MAX_BYTES, keep: AUDIT_KEEP, tag: 'audit' });
   // 外发是尽力而为的旁路：emit 同步入队后立即返回，不抛异常、不阻塞这次请求
   emitAuditSink('audit', rec);
@@ -250,7 +251,7 @@ function appendAlertEvent(rec, result) {
   // 但内容其实是「命中对象」：域名告警是域名，Worker 告警是脚本名。
   const zoneNames = [...new Set((result.items || []).map((i) => i.zone || i.script).filter(Boolean))];
   const ev = {
-    ts: new Date().toISOString(),
+    ts: clock.iso(),
     ruleId: rec.id,
     ruleName: rec.name,
     type: rec.type,

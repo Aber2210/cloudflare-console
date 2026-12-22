@@ -11,6 +11,7 @@
 //   · 写盘前把当前状态快照到 pre-restore-<ts>/（中途失败可人工回退）
 //   · 恢复后轮换 jwtSecret 并换掉每个用户的 sessionVersion（旧会话不能跟着复活）
 'use strict';
+const clock = require('./clock');
 const crypto = require('node:crypto');
 const os = require('node:os');
 
@@ -68,7 +69,7 @@ async function exportPackage(passphrase) {
   const payload = {
     format: FORMAT,
     v: FORMAT_V,
-    createdAt: new Date().toISOString(),
+    createdAt: clock.iso(),
     appVersion: APP_VERSION,
     source: { host: os.hostname(), dataDir: store.DATA_DIR },
     counts: countsOf(state),
@@ -223,7 +224,7 @@ async function restorePackage(pkg, passphrase) {
     // ① 先全部校验（含解密），任何一项不过都不碰磁盘
     const payload = await decryptPackage(pkg, passphrase);
     const st = payload.state;
-    const now = new Date().toISOString();
+    const now = clock.iso();
 
     // ② 覆盖前快照
     const tag = now.replace(/[-:T.Z]/g, '').slice(0, 14);

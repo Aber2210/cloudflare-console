@@ -2,6 +2,7 @@
 // 零第三方依赖：仅使用 node:crypto / node:http(s)
 // 参考：AWS S3「Signature Calculations for the Authorization Header」规范
 'use strict';
+const clock = require('./clock');
 const crypto = require('node:crypto');
 const http = require('node:http');
 const https = require('node:https');
@@ -66,7 +67,7 @@ function sign(opts) {
     region = DEFAULT_REGION, service = SERVICE, amzDate,
   } = opts;
 
-  const ts = amzDate || new Date().toISOString().replace(/[-:]|\.\d{3}/g, '');
+  const ts = amzDate || clock.iso().replace(/[-:]|\.\d{3}/g, '');
   const dateStamp = ts.slice(0, 8);
 
   const allHeaders = {

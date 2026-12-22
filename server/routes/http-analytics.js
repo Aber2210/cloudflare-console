@@ -1,5 +1,6 @@
 // routes/http-analytics.js — 总览分析结果缓存、有界并发映射与日流量聚合
 'use strict';
+const clock = require('../clock');
 const { envInt } = require('../util');
 const { cfRequest } = require('../cf');
 const { zoneDailyQuery, assertGraphqlOk } = require('../graphql');
@@ -28,7 +29,7 @@ async function mapLimit(items, limit, fn) {
 async function zoneTraffic(token, zoneTag, days) {
   const key = `${zoneTag}|${days}`;
   const hit = analyticsCache.get(key);
-  if (hit && Date.now() - hit.at < ANALYTICS_TTL) return hit.data;
+  if (hit && clock.now() - hit.at < ANALYTICS_TTL) return hit.data;
   if (analyticsCache.size > 500) analyticsCache.clear();
 
   const { query } = zoneDailyQuery(zoneTag, days,
@@ -53,7 +54,7 @@ async function zoneTraffic(token, zoneTag, days) {
     acc.threats += g.sum?.threats || 0;
     acc.uniques += g.uniq?.uniques || 0;
   });
-  analyticsCache.set(key, { at: Date.now(), data: acc });
+  analyticsCache.set(key, { at: clock.now(), data: acc });
   return acc;
 }
 
