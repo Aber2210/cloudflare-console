@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node server/index.js",
     "test": "node scripts/smoke.mjs",
-    "check": "node scripts/check-syntax.mjs",
+    "check": "node scripts/check-syntax.mjs && node scripts/runtime-test.mjs",
     "deploy:check": "node scripts/deploy-check.mjs",
     "image:check": "node scripts/image-check.mjs",
     "ui:ci": "node scripts/ui-ci.mjs",
