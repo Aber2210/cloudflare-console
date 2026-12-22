@@ -145,241 +145,262 @@ async function viewDns(zoneId, ctx, filter = {}, page = 1) {
         <div id="d-import-out" style="margin-top:10px"></div>
       </div>`, ctx.e);
 
-    // 类型联动：仅 A/AAAA/CNAME 可代理；MX/SRV 需要优先级
-    const typeSel = document.getElementById('d-type');
-    const syncForm = () => {
-      const t = typeSel.value;
-      document.getElementById('d-proxied').disabled = !PROXYABLE.has(t);
-      if (!PROXYABLE.has(t)) document.getElementById('d-proxied').checked = false;
-      document.getElementById('d-prio').style.opacity = t === 'MX' || t === 'SRV' ? '1' : '0.4';
-    };
-    typeSel.onchange = syncForm;
-    syncForm();
-
-    document.getElementById('d-add').onclick = async () => {
-      const type = typeSel.value;
-      const name = document.getElementById('d-name').value.trim();
-      const content = document.getElementById('d-content').value.trim();
-      const msg = document.getElementById('d-msg');
-      if (!name || !content) return toast('请填写名称与内容', true);
-      const body = { type, name, content, ttl: Number(document.getElementById('d-ttl').value) || 1 };
-      if (PROXYABLE.has(type)) body.proxied = document.getElementById('d-proxied').checked;
-      const prio = document.getElementById('d-prio').value;
-      if (prio && (type === 'MX' || type === 'SRV')) body.priority = Number(prio);
-
-      const btn = document.getElementById('d-add');
-      btn.disabled = true; btn.textContent = '提交中…';
-      msg.innerHTML = '';
-      try {
-        await cf('POST', `/zones/${zoneId}/dns_records`, body);
-        toast('DNS 记录已创建');
-        viewDns(zoneId, { ...ctx, e: epoch }, { type: fType, name: fName }, curPage);
-      } catch (e) {
-        msg.innerHTML = errorBox(e);
-        btn.disabled = false; btn.textContent = '添加记录';
-      }
-    };
-
-    document.querySelectorAll('[data-dns-del]').forEach((b) => b.onclick = async () => {
-      const ok = await confirmDanger({
-        title: '删除 DNS 记录',
-        message: `将删除 <b>${esc(b.dataset.dnsType)} ${esc(b.dataset.dnsName)}</b>。若该记录承载业务流量，删除后立即失效。`,
-      });
-      if (!ok) return;
-      try {
-        await cf('DELETE', `/zones/${zoneId}/dns_records/${b.dataset.dnsDel}`);
-        toast('已删除');
-        viewDns(zoneId, { ...ctx, e: epoch }, { type: fType, name: fName }, curPage);
-      } catch (e) { toast(e.message, true); }
-    });
-
-    document.querySelectorAll('[data-dns-edit]').forEach((b) => b.onclick = async () => {
-      const rec = records.find((x) => x.id === b.dataset.dnsEdit);
-      const content = await askText({
-        title: `修改 ${rec.type} ${rec.name}`, label: '内容', value: rec.content, confirmLabel: '更新',
-      });
-      if (content === null || content === rec.content) return;
-      try {
-        await cf('PATCH', `/zones/${zoneId}/dns_records/${rec.id}`, { content });
-        toast('已更新');
-        viewDns(zoneId, { ...ctx, e: epoch }, { type: fType, name: fName }, curPage);
-      } catch (e) { toast(e.message, true); }
-    });
-
-    // ===== 筛选 =====
-    const applyFilter = (next) => viewDns(zoneId, { ...ctx, e: epoch }, next);
-    document.getElementById('d-filter-apply').onclick = () => applyFilter({
-      type: document.getElementById('d-filter-type').value,
-      name: document.getElementById('d-filter-name').value.trim(),
-    });
-    const filterName = document.getElementById('d-filter-name');
-    filterName.onkeydown = (e) => { if (e.key === 'Enter') document.getElementById('d-filter-apply').click(); };
-    document.getElementById('d-filter-clear').onclick = () => applyFilter({});
-
-    // 翻页保留筛选条件（否则翻到第 2 页会突然出现"全部记录"）
-    const gotoPage = (p) => viewDns(zoneId, { ...ctx, e: epoch }, { type: fType, name: fName }, p);
-    const prevBtn = document.getElementById('d-prev');
-    const nextBtn = document.getElementById('d-next');
-    if (prevBtn) prevBtn.onclick = () => gotoPage(curPage - 1);
-    if (nextBtn) nextBtn.onclick = () => gotoPage(curPage + 1);
-
-    // ===== 批量删除（走 Cloudflare 的 dns_records/batch）=====
-    // 为什么用 batch 而不是 N 次单条 DELETE：一次导入几十条之后清理是常态，
-    // 逐条请求就是几十次往返 + 几十条审计噪音；batch 一次往返、一条审计。
-    const batchOut = document.getElementById('d-batch-out');
-    const sel = bindSelection({
-      itemSel: '.dns-pick', allId: 'd-all', barId: 'd-batch', countId: 'd-count', clearId: 'd-sel-clear',
-    });
-
-    // 批量改 TTL：走同一个 batch 端点的 patches（N 次 PATCH 合成一次往返）
-    const ttlSel = document.getElementById('d-ttl-sel');
-    if (ttlSel) ttlSel.onclick = async () => {
-      const picked = sel.items().filter((c) => c.checked);
-      if (!picked.length) return;
-      const ttl = Number(document.getElementById('d-bulk-ttl').value) || 1;
-      ttlSel.disabled = true;
-      batchOut.innerHTML = loadingState('正在更新…');
-      try {
-        const r = await cf('POST', `/zones/${zoneId}/dns_records/batch`, {
-          patches: picked.map((c) => ({ id: c.value, ttl })),
-        });
-        const done = r && r.result && Array.isArray(r.result.patches)
-          ? r.result.patches.length : picked.length;
-        toast(`已更新 ${done} 条记录的 TTL` + (done < picked.length ? `（${picked.length - done} 条未生效）` : ''));
-        viewDns(zoneId, { ...ctx, e: epoch }, { type: fType, name: fName }, curPage);
-      } catch (e) {
-        batchOut.innerHTML = errorBox(e);
-        ttlSel.disabled = false;
-      }
-    };
-
-    const delSel = document.getElementById('d-del-sel');
-    if (delSel) delSel.onclick = async () => {
-      const picked = sel.items().filter((c) => c.checked);
-      if (!picked.length) return;
-      const head = picked.slice(0, 5)
-        .map((c) => `${c.dataset.type} ${c.dataset.name}`).join('、');
-      const names = picked.length > 5 ? `${head} 等 ${picked.length} 条` : head;
-      const ok = await confirmDanger({
-        title: '批量删除 DNS 记录',
-        message: `将删除 <b>${picked.length}</b> 条记录：<span class="mono">${esc(names)}</span>。`
-          + '删除后立即失效，且不可撤销。',
-        confirmLabel: `删除 ${picked.length} 条`,
-      });
-      if (!ok) return;
-      delSel.disabled = true;
-      batchOut.innerHTML = loadingState('正在删除…');
-      try {
-        const r = await cf('POST', `/zones/${zoneId}/dns_records/batch`, {
-          deletes: picked.map((c) => ({ id: c.value })),
-        });
-        const done = r && r.result && Array.isArray(r.result.deletes)
-          ? r.result.deletes.length : picked.length;
-        toast(`已删除 ${done} 条 DNS 记录`);
-        viewDns(zoneId, { ...ctx, e: epoch }, { type: fType, name: fName }, curPage);
-      } catch (e) {
-        batchOut.innerHTML = errorBox(e);
-        delSel.disabled = false;
-      }
-    };
-
-    // ---- 批量导出 ----
-    const download = (filename, text) => {
-      const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = filename;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 3000);
-    };
-    document.getElementById('d-exp-csv').onclick = () => {
-      if (!records.length) return toast('没有可导出的记录', true);
-      download(`${zone.name}-dns.csv`, DNSTools.toCsv(records));
-    };
-    document.getElementById('d-exp-bind').onclick = () => {
-      if (!records.length) return toast('没有可导出的记录', true);
-      download(`${zone.name}.zone`, DNSTools.toBind(records, zone.name));
-    };
-
-    // ---- 批量导入 ----
-    let parsed = [];
-    const impOut = document.getElementById('d-import-out');
-
-    document.getElementById('d-preview').onclick = () => {
-      const text = document.getElementById('d-import').value;
-      if (!text.trim()) return toast('请粘贴要导入的内容', true);
-      const r = DNSTools.parseAuto(text, zone.name);
-      parsed = r.records;
-      impOut.innerHTML = `
-        <div class="banner ${r.errors.length ? 'warn' : 'ok'}" style="margin-bottom:10px">
-          解析出 <b>${parsed.length}</b> 条记录${r.errors.length ? `，${r.errors.length} 行有问题` : ''}。
-        </div>
-        ${r.errors.length ? `<pre class="code">${esc(r.errors.join('\n'))}</pre>` : ''}
-        ${parsed.length ? `<div class="table-wrap"><table>
-          <thead><tr><th>类型</th><th>名称</th><th>内容</th><th>TTL</th><th>代理</th></tr></thead>
-          <tbody>${parsed.slice(0, 50).map((p) => `<tr>
-            <td><span class="badge info">${esc(p.type)}</span></td>
-            <td class="mono">${esc(p.name)}</td>
-            <td class="mono">${esc(String(p.content).slice(0, 70))}</td>
-            <td>${p.ttl === 1 ? '自动' : p.ttl}</td>
-            <td>${p.proxied ? '是' : '-'}</td>
-          </tr>`).join('')}</tbody></table></div>
-          ${parsed.length > 50 ? '<p class="hint">仅预览前 50 条，导入时会全部处理。</p>' : ''}` : ''}`;
-    };
-
-    document.getElementById('d-import-run').onclick = async () => {
-      if (!parsed.length) {
-        const text = document.getElementById('d-import').value;
-        if (!text.trim()) return toast('请先粘贴内容并解析预览', true);
-        parsed = DNSTools.parseAuto(text, zone.name).records;
-        if (!parsed.length) return toast('未解析出有效记录', true);
-      }
-      const ok = await confirmDanger({
-        title: '批量导入 DNS 记录',
-        message: `将向 <b>${esc(zone.name)}</b> 导入 <b>${parsed.length}</b> 条记录。
-          已存在的同名记录不会被自动覆盖，可能产生重复解析。`,
-        confirmLabel: '开始导入',
-      });
-      if (!ok) return;
-
-      const btn = document.getElementById('d-import-run');
-      btn.disabled = true;
-      let success = 0;
-      const failures = [];
-      // 走 Cloudflare 的 dns_records/batch（posts）：一次往返最多 50 条。
-      // 逐条 POST 既慢（N 条 = N × RTT）又会消耗写令牌桶（默认 120 次/分），
-      // 导入上百条时必然 429 并留下"成功一部分"的中间状态。
-      const IMPORT_BATCH = 50;
-      for (let i = 0; i < parsed.length; i += IMPORT_BATCH) {
-        const chunk = parsed.slice(i, i + IMPORT_BATCH);
-        btn.textContent = `导入中 ${Math.min(i + chunk.length, parsed.length)}/${parsed.length}`;
-        try {
-          const r = await cf('POST', `/zones/${zoneId}/dns_records/batch`, { posts: chunk });
-          const created = r && r.result && Array.isArray(r.result.posts) ? r.result.posts : [];
-          success += Math.min(created.length, chunk.length);
-          // 上游少回的那几条视为未确认创建（不虚报成功）
-          for (const rec of chunk.slice(created.length)) {
-            failures.push(`${rec.type} ${rec.name}: 上游未返回该记录`);
-          }
-        } catch (e) {
-          for (const rec of chunk) failures.push(`${rec.type} ${rec.name}: ${e.message}`);
-        }
-      }
-      impOut.innerHTML = `<div class="banner ${failures.length ? 'warn' : 'ok'}">
-        导入完成：成功 <b>${success}</b> 条${failures.length ? `，失败 ${failures.length} 条` : ''}。
-      </div>${failures.length ? `<pre class="code" style="margin-top:10px">${esc(failures.slice(0, 20).join('\n'))}</pre>` : ''}`;
-      btn.disabled = false; btn.textContent = '导入到 Cloudflare';
-      parsed = [];
-      if (success) {
-        toast(`已导入 ${success} 条记录`);
-        setTimeout(() => viewDns(zoneId, { ...ctx, e: epoch }), 1200);
-      }
-    };
+    bindDnsFormActions({ zoneId, ctx, records, fType, fName, curPage });
+    bindDnsFilterActions({ zoneId, ctx, fType, fName, curPage });
+    bindDnsBatchActions({ zoneId, ctx, fType, fName, curPage });
+    bindDnsExportActions({ zone, records });
+    bindDnsImportActions({ zoneId, ctx, zone });
   } catch (e) {
     if (e.name === 'AbortError') return;
     setView(errorBox(e, 'data-retry="zones"'), ctx.e);
     bindRetry('#/zones');
   }
+}
+
+// --- 记录表单与行操作：类型联动、添加、删除、编辑内容 ---
+function bindDnsFormActions({ zoneId, ctx, records, fType, fName, curPage }) {
+  // 类型联动：仅 A/AAAA/CNAME 可代理；MX/SRV 需要优先级
+  const typeSel = document.getElementById('d-type');
+  const syncForm = () => {
+    const t = typeSel.value;
+    document.getElementById('d-proxied').disabled = !PROXYABLE.has(t);
+    if (!PROXYABLE.has(t)) document.getElementById('d-proxied').checked = false;
+    document.getElementById('d-prio').style.opacity = t === 'MX' || t === 'SRV' ? '1' : '0.4';
+  };
+  typeSel.onchange = syncForm;
+  syncForm();
+
+  document.getElementById('d-add').onclick = async () => {
+    const type = typeSel.value;
+    const name = document.getElementById('d-name').value.trim();
+    const content = document.getElementById('d-content').value.trim();
+    const msg = document.getElementById('d-msg');
+    if (!name || !content) return toast('请填写名称与内容', true);
+    const body = { type, name, content, ttl: Number(document.getElementById('d-ttl').value) || 1 };
+    if (PROXYABLE.has(type)) body.proxied = document.getElementById('d-proxied').checked;
+    const prio = document.getElementById('d-prio').value;
+    if (prio && (type === 'MX' || type === 'SRV')) body.priority = Number(prio);
+
+    const btn = document.getElementById('d-add');
+    btn.disabled = true; btn.textContent = '提交中…';
+    msg.innerHTML = '';
+    try {
+      await cf('POST', `/zones/${zoneId}/dns_records`, body);
+      toast('DNS 记录已创建');
+      viewDns(zoneId, { ...ctx, e: epoch }, { type: fType, name: fName }, curPage);
+    } catch (e) {
+      msg.innerHTML = errorBox(e);
+      btn.disabled = false; btn.textContent = '添加记录';
+    }
+  };
+
+  document.querySelectorAll('[data-dns-del]').forEach((b) => b.onclick = async () => {
+    const ok = await confirmDanger({
+      title: '删除 DNS 记录',
+      message: `将删除 <b>${esc(b.dataset.dnsType)} ${esc(b.dataset.dnsName)}</b>。若该记录承载业务流量，删除后立即失效。`,
+    });
+    if (!ok) return;
+    try {
+      await cf('DELETE', `/zones/${zoneId}/dns_records/${b.dataset.dnsDel}`);
+      toast('已删除');
+      viewDns(zoneId, { ...ctx, e: epoch }, { type: fType, name: fName }, curPage);
+    } catch (e) { toast(e.message, true); }
+  });
+
+  document.querySelectorAll('[data-dns-edit]').forEach((b) => b.onclick = async () => {
+    const rec = records.find((x) => x.id === b.dataset.dnsEdit);
+    const content = await askText({
+      title: `修改 ${rec.type} ${rec.name}`, label: '内容', value: rec.content, confirmLabel: '更新',
+    });
+    if (content === null || content === rec.content) return;
+    try {
+      await cf('PATCH', `/zones/${zoneId}/dns_records/${rec.id}`, { content });
+      toast('已更新');
+      viewDns(zoneId, { ...ctx, e: epoch }, { type: fType, name: fName }, curPage);
+    } catch (e) { toast(e.message, true); }
+  });
+}
+
+// --- 筛选与翻页：服务端筛选，翻页保留条件 ---
+function bindDnsFilterActions({ zoneId, ctx, fType, fName, curPage }) {
+  // ===== 筛选 =====
+  const applyFilter = (next) => viewDns(zoneId, { ...ctx, e: epoch }, next);
+  document.getElementById('d-filter-apply').onclick = () => applyFilter({
+    type: document.getElementById('d-filter-type').value,
+    name: document.getElementById('d-filter-name').value.trim(),
+  });
+  const filterName = document.getElementById('d-filter-name');
+  filterName.onkeydown = (e) => { if (e.key === 'Enter') document.getElementById('d-filter-apply').click(); };
+  document.getElementById('d-filter-clear').onclick = () => applyFilter({});
+
+  // 翻页保留筛选条件（否则翻到第 2 页会突然出现"全部记录"）
+  const gotoPage = (p) => viewDns(zoneId, { ...ctx, e: epoch }, { type: fType, name: fName }, p);
+  const prevBtn = document.getElementById('d-prev');
+  const nextBtn = document.getElementById('d-next');
+  if (prevBtn) prevBtn.onclick = () => gotoPage(curPage - 1);
+  if (nextBtn) nextBtn.onclick = () => gotoPage(curPage + 1);
+}
+
+// --- 批量操作：改 TTL 与删除均走 dns_records/batch ---
+function bindDnsBatchActions({ zoneId, ctx, fType, fName, curPage }) {
+  // ===== 批量删除（走 Cloudflare 的 dns_records/batch）=====
+  // 为什么用 batch 而不是 N 次单条 DELETE：一次导入几十条之后清理是常态，
+  // 逐条请求就是几十次往返 + 几十条审计噪音；batch 一次往返、一条审计。
+  const batchOut = document.getElementById('d-batch-out');
+  const sel = bindSelection({
+    itemSel: '.dns-pick', allId: 'd-all', barId: 'd-batch', countId: 'd-count', clearId: 'd-sel-clear',
+  });
+
+  // 批量改 TTL：走同一个 batch 端点的 patches（N 次 PATCH 合成一次往返）
+  const ttlSel = document.getElementById('d-ttl-sel');
+  if (ttlSel) ttlSel.onclick = async () => {
+    const picked = sel.items().filter((c) => c.checked);
+    if (!picked.length) return;
+    const ttl = Number(document.getElementById('d-bulk-ttl').value) || 1;
+    ttlSel.disabled = true;
+    batchOut.innerHTML = loadingState('正在更新…');
+    try {
+      const r = await cf('POST', `/zones/${zoneId}/dns_records/batch`, {
+        patches: picked.map((c) => ({ id: c.value, ttl })),
+      });
+      const done = r && r.result && Array.isArray(r.result.patches)
+        ? r.result.patches.length : picked.length;
+      toast(`已更新 ${done} 条记录的 TTL` + (done < picked.length ? `（${picked.length - done} 条未生效）` : ''));
+      viewDns(zoneId, { ...ctx, e: epoch }, { type: fType, name: fName }, curPage);
+    } catch (e) {
+      batchOut.innerHTML = errorBox(e);
+      ttlSel.disabled = false;
+    }
+  };
+
+  const delSel = document.getElementById('d-del-sel');
+  if (delSel) delSel.onclick = async () => {
+    const picked = sel.items().filter((c) => c.checked);
+    if (!picked.length) return;
+    const head = picked.slice(0, 5)
+      .map((c) => `${c.dataset.type} ${c.dataset.name}`).join('、');
+    const names = picked.length > 5 ? `${head} 等 ${picked.length} 条` : head;
+    const ok = await confirmDanger({
+      title: '批量删除 DNS 记录',
+      message: `将删除 <b>${picked.length}</b> 条记录：<span class="mono">${esc(names)}</span>。`
+        + '删除后立即失效，且不可撤销。',
+      confirmLabel: `删除 ${picked.length} 条`,
+    });
+    if (!ok) return;
+    delSel.disabled = true;
+    batchOut.innerHTML = loadingState('正在删除…');
+    try {
+      const r = await cf('POST', `/zones/${zoneId}/dns_records/batch`, {
+        deletes: picked.map((c) => ({ id: c.value })),
+      });
+      const done = r && r.result && Array.isArray(r.result.deletes)
+        ? r.result.deletes.length : picked.length;
+      toast(`已删除 ${done} 条 DNS 记录`);
+      viewDns(zoneId, { ...ctx, e: epoch }, { type: fType, name: fName }, curPage);
+    } catch (e) {
+      batchOut.innerHTML = errorBox(e);
+      delSel.disabled = false;
+    }
+  };
+}
+
+// --- 批量导出：当前页导出 CSV / BIND 区域文件 ---
+function bindDnsExportActions({ zone, records }) {
+  // ---- 批量导出 ----
+  const download = (filename, text) => {
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+  };
+  document.getElementById('d-exp-csv').onclick = () => {
+    if (!records.length) return toast('没有可导出的记录', true);
+    download(`${zone.name}-dns.csv`, DNSTools.toCsv(records));
+  };
+  document.getElementById('d-exp-bind').onclick = () => {
+    if (!records.length) return toast('没有可导出的记录', true);
+    download(`${zone.name}.zone`, DNSTools.toBind(records, zone.name));
+  };
+}
+
+// --- 批量导入：解析预览（前 50 条）与按 50 条分批提交 ---
+function bindDnsImportActions({ zoneId, ctx, zone }) {
+  // ---- 批量导入 ----
+  let parsed = [];
+  const impOut = document.getElementById('d-import-out');
+
+  document.getElementById('d-preview').onclick = () => {
+    const text = document.getElementById('d-import').value;
+    if (!text.trim()) return toast('请粘贴要导入的内容', true);
+    const r = DNSTools.parseAuto(text, zone.name);
+    parsed = r.records;
+    impOut.innerHTML = `
+      <div class="banner ${r.errors.length ? 'warn' : 'ok'}" style="margin-bottom:10px">
+        解析出 <b>${parsed.length}</b> 条记录${r.errors.length ? `，${r.errors.length} 行有问题` : ''}。
+      </div>
+      ${r.errors.length ? `<pre class="code">${esc(r.errors.join('\n'))}</pre>` : ''}
+      ${parsed.length ? `<div class="table-wrap"><table>
+        <thead><tr><th>类型</th><th>名称</th><th>内容</th><th>TTL</th><th>代理</th></tr></thead>
+        <tbody>${parsed.slice(0, 50).map((p) => `<tr>
+          <td><span class="badge info">${esc(p.type)}</span></td>
+          <td class="mono">${esc(p.name)}</td>
+          <td class="mono">${esc(String(p.content).slice(0, 70))}</td>
+          <td>${p.ttl === 1 ? '自动' : p.ttl}</td>
+          <td>${p.proxied ? '是' : '-'}</td>
+        </tr>`).join('')}</tbody></table></div>
+        ${parsed.length > 50 ? '<p class="hint">仅预览前 50 条，导入时会全部处理。</p>' : ''}` : ''}`;
+  };
+
+  document.getElementById('d-import-run').onclick = async () => {
+    if (!parsed.length) {
+      const text = document.getElementById('d-import').value;
+      if (!text.trim()) return toast('请先粘贴内容并解析预览', true);
+      parsed = DNSTools.parseAuto(text, zone.name).records;
+      if (!parsed.length) return toast('未解析出有效记录', true);
+    }
+    const ok = await confirmDanger({
+      title: '批量导入 DNS 记录',
+      message: `将向 <b>${esc(zone.name)}</b> 导入 <b>${parsed.length}</b> 条记录。
+        已存在的同名记录不会被自动覆盖，可能产生重复解析。`,
+      confirmLabel: '开始导入',
+    });
+    if (!ok) return;
+
+    const btn = document.getElementById('d-import-run');
+    btn.disabled = true;
+    let success = 0;
+    const failures = [];
+    // 走 Cloudflare 的 dns_records/batch（posts）：一次往返最多 50 条。
+    // 逐条 POST 既慢（N 条 = N × RTT）又会消耗写令牌桶（默认 120 次/分），
+    // 导入上百条时必然 429 并留下"成功一部分"的中间状态。
+    const IMPORT_BATCH = 50;
+    for (let i = 0; i < parsed.length; i += IMPORT_BATCH) {
+      const chunk = parsed.slice(i, i + IMPORT_BATCH);
+      btn.textContent = `导入中 ${Math.min(i + chunk.length, parsed.length)}/${parsed.length}`;
+      try {
+        const r = await cf('POST', `/zones/${zoneId}/dns_records/batch`, { posts: chunk });
+        const created = r && r.result && Array.isArray(r.result.posts) ? r.result.posts : [];
+        success += Math.min(created.length, chunk.length);
+        // 上游少回的那几条视为未确认创建（不虚报成功）
+        for (const rec of chunk.slice(created.length)) {
+          failures.push(`${rec.type} ${rec.name}: 上游未返回该记录`);
+        }
+      } catch (e) {
+        for (const rec of chunk) failures.push(`${rec.type} ${rec.name}: ${e.message}`);
+      }
+    }
+    impOut.innerHTML = `<div class="banner ${failures.length ? 'warn' : 'ok'}">
+      导入完成：成功 <b>${success}</b> 条${failures.length ? `，失败 ${failures.length} 条` : ''}。
+    </div>${failures.length ? `<pre class="code" style="margin-top:10px">${esc(failures.slice(0, 20).join('\n'))}</pre>` : ''}`;
+    btn.disabled = false; btn.textContent = '导入到 Cloudflare';
+    parsed = [];
+    if (success) {
+      toast(`已导入 ${success} 条记录`);
+      setTimeout(() => viewDns(zoneId, { ...ctx, e: epoch }), 1200);
+    }
+  };
 }
 
 export { viewDns };
