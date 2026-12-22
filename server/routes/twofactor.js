@@ -9,7 +9,7 @@ const totp = require('../totp');
 
 async function handle(ctx) {
   const { req, res, p, method, auth } = ctx;
-  if (!['/2fa/setup', '/2fa/enable', '/2fa/disable'].includes(p)) return false;
+  if (!['/2fa/setup', '/2fa/enable', '/2fa/disable', '/2fa/recovery-codes'].includes(p)) return false;
   if (method !== 'POST') return json(res, 405, { error: '不支持的方法' }, { Allow: 'POST' });
   const me = auth.user;
 
@@ -39,6 +39,29 @@ async function handle(ctx) {
     const recoveryCodes = totp.generateRecoveryCodes();
     store.enableTotp(me.id, recoveryCodes.map((c) => totp.hashRecoveryCode(c)), v.step);
     store.audit({ action: '2fa-enable', ip: clientIp(req), user: me.username });
+    return json(res, 200, { ok: true, recoveryCodes });
+  }
+
+  // /2fa/recovery-codes：重置恢复码（当前密码 + 动态码或未用恢复码；旧恢复码立即作废）
+  if (p === '/2fa/recovery-codes') {
+    if (!me.totpSecretEnc) return json(res, 400, { error: '两步验证未启用' });
+    const pwOk = await verifyPasswordAsync(String(body.password || ''), me.passSalt, me.passHash, me.passN);
+    if (!pwOk) return json(res, 400, { error: '密码或验证码不正确' });
+    const code = String(body.code || '').trim();
+    let ok = false;
+    const secret = store.getTotpSecret(me.id);
+    if (secret && code) {
+      const v = totp.verify(secret, code);
+      if (v.ok && v.step > store.getTotpLastStep(me.id)) {
+        store.setTotpLastStep(me.id, v.step);
+        ok = true;
+      }
+    }
+    if (!ok && code) ok = store.consumeRecoveryCode(me.id, code);
+    if (!ok) return json(res, 400, { error: '密码或验证码不正确' });
+    const recoveryCodes = totp.generateRecoveryCodes();
+    store.replaceTotpRecovery(me.id, recoveryCodes.map((c) => totp.hashRecoveryCode(c)));
+    store.audit({ action: '2fa-recovery-regenerate', ip: clientIp(req), user: me.username });
     return json(res, 200, { ok: true, recoveryCodes });
   }
 

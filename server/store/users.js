@@ -360,6 +360,16 @@ function totpRecoveryRemaining(user) {
   return user.totpRecovery.filter((x) => x && !x.usedAt).length;
 }
 
+/** 重新生成恢复码：覆盖全部旧哈希（旧码立即失效），重置 usedAt */
+function replaceTotpRecovery(id, recoveryHashes) {
+  const u = findUserById(id);
+  if (!u || !u.totpSecretEnc) return false;
+  u.totpRecovery = (Array.isArray(recoveryHashes) ? recoveryHashes : [])
+    .map((hash) => ({ hash, usedAt: null }));
+  saveUsers();
+  return true;
+}
+
 function resetUsersCache() { users = null; }
 
 
@@ -368,6 +378,6 @@ module.exports = {
   countAdmins, WRITE_AREAS, DEFAULT_WRITE_AREAS, sanitizeWriteAreas, normalizeScope,
   addUser, updateUser, setUserPassword, upgradeUserPassIfNeeded, bumpUserSession, touchLogin, removeUser,
   setTotpPending, getTotpPendingSecret, getTotpSecret, enableTotp, disableTotp, resetTotp,
-  getTotpLastStep, setTotpLastStep, consumeRecoveryCode, totpRecoveryRemaining,
+  getTotpLastStep, setTotpLastStep, consumeRecoveryCode, totpRecoveryRemaining, replaceTotpRecovery,
   resetUsersCache,
 };

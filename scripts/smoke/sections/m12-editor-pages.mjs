@@ -329,8 +329,12 @@ export async function run() {
       try { j = await r.json(); } catch { /* ignore */ }
       return { status: r.status, body: j };
     };
+    const rgOff = await apiReq('/2fa/recovery-codes', { body: { password: tfPass, code: 'ZZZZ-ZZZZ-ZZZZ' } });
     const setup1 = await apiReq('/2fa/setup', { method: 'POST' });
     const sec1 = setup1.body?.secret || '';
+    check('2FA 未启用：不能重置恢复码（400）',
+      rgOff.status === 400 && /未启用/.test(rgOff.body?.error || ''),
+      `${rgOff.status} ${JSON.stringify(rgOff.body)}`);
     check('2FA setup：返回 Base32 密钥与 otpauth URI（viewer 可自助）',
       setup1.status === 200 && /^[A-Z2-7]{32}$/.test(sec1)
         && String(setup1.body?.otpauth || '').startsWith('otpauth://totp/')
@@ -409,6 +413,42 @@ export async function run() {
     check('2FA 可重新启用（禁用后状态清理干净）',
       setup2.status === 200 && en2.status === 200 && (await apiReq('/me')).body?.totpEnabled === true,
       `${setup2.status}/${en2.status}`);
+    const rc2 = Array.isArray(en2.body?.recoveryCodes) ? en2.body.recoveryCodes : [];
+    const rgBadPw = await apiReq('/2fa/recovery-codes', { body: { password: 'wrong-password-123', code: rc2[0] } });
+    const rgBadCode = await apiReq('/2fa/recovery-codes', { body: { password: tfPass, code: 'ZZZZ-ZZZZ-ZZZZ' } });
+    check('重置恢复码：密码或验证码错误被拒绝且剩余数不变',
+      rgBadPw.status === 400 && rgBadCode.status === 400
+        && (await apiReq('/me')).body?.totpRecoveryRemaining === 8,
+      `${rgBadPw.status}/${rgBadCode.status}`);
+    const rgCode = totp.codeAt(sec2, Date.now() + 30000);
+    const rgOk = await apiReq('/2fa/recovery-codes', { body: { password: tfPass, code: rgCode } });
+    const rc3 = Array.isArray(rgOk.body?.recoveryCodes) ? rgOk.body.recoveryCodes : [];
+    const rgOldLogin = await loginTf({ totpCode: rc2[0] });
+    check('重置恢复码：当前密码 + 下一步动态码成功并一次性返回 8 个新码；旧恢复码立即失效',
+      rgOk.status === 200 && rc3.length === 8
+        && rc3.every((c) => /^[A-Z2-9]{4}(?:-[A-Z2-9]{4}){2}$/.test(c))
+        && !rc3.some((c) => rc2.includes(c))
+        && rgOldLogin.status === 401 && rgOldLogin.body?.totpRequired === true
+        && (await apiReq('/me')).body?.totpRecoveryRemaining === 8,
+      `${rgOk.status} codes=${rc3.length} old=${rgOldLogin.status}`);
+    const rgNewLogin = await loginTf({ totpCode: rc3[0] });
+    const rgNewAgain = await loginTf({ totpCode: rc3[0] });
+    check('重置恢复码：新恢复码可登录一次，用后剩余 7 个',
+      rgNewLogin.status === 200 && typeof rgNewLogin.body?.token === 'string'
+        && rgNewAgain.status === 401 && rgNewAgain.body?.totpRequired === true
+        && (await apiReq('/me')).body?.totpRecoveryRemaining === 7,
+      `${rgNewLogin.status}/${rgNewAgain.status}`);
+    const rgByRec = await apiReq('/2fa/recovery-codes', { body: { password: tfPass, code: rc3[1] } });
+    const rc4 = Array.isArray(rgByRec.body?.recoveryCodes) ? rgByRec.body.recoveryCodes : [];
+    check('重置恢复码：也可用未使用的恢复码确认，成功后剩余数恢复为 8',
+      rgByRec.status === 200 && rc4.length === 8
+        && !rc4.some((c) => rc3.includes(c))
+        && (await apiReq('/me')).body?.totpRecoveryRemaining === 8,
+      `${rgByRec.status} codes=${rc4.length}`);
+    const rgAudit = await (await fetch(`${base}/api/audit?action=2fa-recovery-regenerate&limit=20`, { headers: H })).json();
+    check('重置恢复码：写入审计 2fa-recovery-regenerate 且不记录恢复码明文',
+      (rgAudit.matched || 0) >= 2 && !JSON.stringify(rgAudit).includes(rc3[0]) && !JSON.stringify(rgAudit).includes(rc4[0]),
+      `matched=${rgAudit.matched}`);
     const tfUser = (await apiReq('/users', { headers: H })).body?.users?.find((u) => u.username === tfName);
     const tfId = tfUser?.id || '';
     const selfReset = await apiReq(`/users/${tfId}/reset-2fa`, { method: 'DELETE' });

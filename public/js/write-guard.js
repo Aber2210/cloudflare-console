@@ -184,6 +184,7 @@ export const WRITE_RULES = [
   ['#totp-cancel-btn', 'self'],
   ['#totp-recovery-ok', 'self'],
   ['#totp-disable-btn', 'self'],
+  ['#totp-regen-btn', 'self'],
   ['#logout-all', 'self'],
 
   // 刻意不登记：#k-send（通用 API 控制台）。同一个按钮既可能发 GET（任何角色都允许），

@@ -11,7 +11,7 @@ const AUDIT_LABELS = {
   'user-add': '新增用户', 'user-update': '修改用户', 'user-delete': '删除用户',
   'user-reset-password': '重置密码',
   '2fa-setup': '生成两步验证密钥', '2fa-enable': '启用两步验证',
-  '2fa-disable': '禁用两步验证', 'user-reset-2fa': '重置两步验证',
+  '2fa-disable': '禁用两步验证', '2fa-recovery-regenerate': '重新生成恢复码', 'user-reset-2fa': '重置两步验证',
   'audit-export': '导出审计',
   'r2-creds-set': '设置 R2 密钥', 'r2-creds-clear': '清除 R2 密钥',
   'r2-put': 'R2 上传', 'r2-delete': 'R2 删除',

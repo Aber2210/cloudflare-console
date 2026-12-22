@@ -42,6 +42,7 @@ export function totpHtml() {
       <input id="totp-disable-code" autocomplete="one-time-code" placeholder="123456 或 XXXX-XXXX-XXXX" />
       <div class="hint" style="margin-top:6px">动态码不能与最近一次使用的时间步相同；如刚登录过，请等下一次 30 秒刷新或改用恢复码。</div>
       <button class="btn danger" id="totp-disable-btn" style="margin-top:10px">禁用两步验证</button>
+      <button class="btn" id="totp-regen-btn" style="margin-top:10px;margin-left:8px">重新生成恢复码</button>
     </div>
     <div id="totp-msg" style="margin-top:10px"></div>
   </div>`;
@@ -170,6 +171,38 @@ export function bindTotp() {
     } catch (e) {
       say(errorBox(e));
       disableBtn.disabled = false;
+    }
+  };
+
+  const regenBtn = $('totp-regen-btn');
+  if (regenBtn) regenBtn.onclick = async () => {
+    const pw = String(($('totp-disable-pw') || {}).value || '');
+    const code = String(($('totp-disable-code') || {}).value || '').trim();
+    say('');
+    if (!pw) { say('<div class="banner warn">请填写当前密码</div>'); return; }
+    if (!code) { say('<div class="banner warn">请填写动态码或恢复码</div>'); return; }
+    const ok = await confirmDanger({
+      title: '重新生成恢复码',
+      message: '将立即作废当前所有未使用的恢复码，并一次性显示 8 个新恢复码；旧恢复码不能再用。',
+      confirmLabel: '重新生成',
+    });
+    if (!ok) return;
+    regenBtn.disabled = true;
+    try {
+      const r = await api('/2fa/recovery-codes', { method: 'POST', body: JSON.stringify({ password: pw, code }) });
+      const codes = Array.isArray(r.recoveryCodes) ? r.recoveryCodes : [];
+      $('totp-recovery-codes').textContent = codes.join('\n');
+      $('totp-disable-pw').value = '';
+      $('totp-disable-code').value = '';
+      state.remaining = codes.length;
+      $('totp-remain').textContent = `（剩余恢复码 ${codes.length} 个）`;
+      show('totp-on-box', false);
+      show('totp-recovery-box', true);
+      toast('恢复码已重新生成，请保存新恢复码');
+    } catch (e) {
+      say(errorBox(e));
+    } finally {
+      regenBtn.disabled = false;
     }
   };
 

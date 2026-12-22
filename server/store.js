@@ -52,6 +52,7 @@ module.exports = {
   setTotpLastStep: users.setTotpLastStep,
   consumeRecoveryCode: users.consumeRecoveryCode,
   totpRecoveryRemaining: users.totpRecoveryRemaining,
+  replaceTotpRecovery: users.replaceTotpRecovery,
   userCanAccessAccount: accounts.userCanAccessAccount,
   zoneAllowList: accounts.zoneAllowList,
   zonePatterns: accounts.zonePatterns,
