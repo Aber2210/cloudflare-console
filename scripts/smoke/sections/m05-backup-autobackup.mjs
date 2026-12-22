@@ -161,18 +161,18 @@ export async function run() {
   check('错误口令没有产生 pre-restore 快照',
     !fs.readdirSync(DATA).some((f) => f.startsWith('pre-restore-')));
 
-  // N2（WP1）：异步口令派生让 restore 在 await 处让出事件循环，必须互斥——并发第二个恢复得 409
-  const rsP = fetch(`${BASE}/api/backup/restore`, {
+  // N2（WP1）：异步口令派生让 restore 在 await 处让出事件循环，必须互斥——并发第二个恢复得 409。
+  // 两个请求必须同时发出（handler 在第一个 await 前同步置锁）：固定 sleep 不可靠——快机上 scrypt
+  // 可能在 sleep 结束前就完成并轮换会话，第二次请求会先得到 401 而非 409（GitHub Actions Node 18 捕获）。
+  const restoreReq = () => fetch(`${BASE}/api/backup/restore`, {
     method: 'POST', headers: authH, body: JSON.stringify({ package: pkg, passphrase: BK_PASS }),
   }).then(async (r) => ({ status: r.status, body: await r.json() }));
-  await new Promise((r) => setTimeout(r, 25));
-  const rs2Res = await fetch(`${BASE}/api/backup/restore`, {
-    method: 'POST', headers: authH, body: JSON.stringify({ package: pkg, passphrase: BK_PASS }),
-  });
-  const rs2 = await rs2Res.json();
+  const [ra, rb] = await Promise.all([restoreReq(), restoreReq()]);
+  const doneOnes = [ra, rb].filter((x) => x.status === 200);
+  const rejected = [ra, rb].find((x) => x.status === 409 && /正在进行/.test(x.body.error || ''));
   check('并发第二个恢复请求被 409 拒绝（互斥生效）',
-    rs2Res.status === 409 && /正在进行/.test(rs2.error || ''), `${rs2Res.status} ${JSON.stringify(rs2)}`);
-  const rs1 = await rsP;
+    doneOnes.length === 1 && !!rejected, JSON.stringify([ra, rb]).slice(0, 400));
+  const rs1 = doneOnes[0] || { status: 0, body: {} };
   const rs = rs1.body;
   check('并发中的首个恢复仍正常完成', rs1.status === 200 && rs.ok === true, `${rs1.status} ${JSON.stringify(rs).slice(0, 120)}`);
   check('恢复成功并返回规模',
