@@ -241,7 +241,7 @@ async function main() {
 
   const idx = await fetch(`${BASE}/`);
   const idxText = await idx.text();
-  check('首页可访问', idx.status === 200 && idxText.includes('app.js?v='));
+  check('首页可访问', idx.status === 200 && idxText.includes('src="app.js"'));
   for (const asset of ['app.js', 'style.css', 'js/dns-tools.js']) {
     const a = await fetch(`${BASE}/${asset}`);
     check(`静态资源 /${asset} 可访问`, a.status === 200, String(a.status));

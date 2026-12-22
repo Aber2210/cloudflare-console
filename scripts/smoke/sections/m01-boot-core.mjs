@@ -66,7 +66,7 @@ export async function run() {
   check('安全响应头: CSP 含 frame-ancestors none', csp.includes("frame-ancestors 'none'"));
   check('安全响应头: X-Frame-Options=DENY', home.headers.get('x-frame-options') === 'DENY');
 
-  const asset = await fetch(`${BASE}/app.js?v=2`);
+  const asset = await fetch(`${BASE}/app.js`);
   check('带版本参数的静态资源可访问', asset.status === 200);
   const missing = await fetch(`${BASE}/nope.css`);
   check('缺失静态资源返回 404（不回退 index.html）', missing.status === 404);

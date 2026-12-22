@@ -147,13 +147,13 @@ Node HTTP 服务（server/，仅 node: 内置模块）
 
 ### 前端为什么不打包
 
-`public/` 是浏览器**直接加载**的 ES Module：`index.html` 用 `<script type="module" src="app.js?v=22">` 引入入口，入口再 import 各域视图与 `./js/core.js`（公共基础设施组装层）。没有 webpack / vite / babel，因此没有 `node_modules`、没有构建步骤、没有 source map 对齐问题——`docker build` 只复制文件。
+`public/` 是浏览器**直接加载**的 ES Module：`index.html` 用 `<script type="module" src="app.js">` 引入入口，入口再 import 各域视图与 `./js/core.js`（公共基础设施组装层）。没有 webpack / vite / babel，因此没有 `node_modules`、没有构建步骤、没有 source map 对齐问题——`docker build` 只复制文件。
 
 代价与对应做法：
 
 - **模块图不能成环**。`core.js` 里的弹窗和布局会用到"跳转到某个视图"，但路由在 `app.js` 里；直接反向 `import` 就成环（浏览器报 `Cannot access before initialization`）。解法是**回调注入**：`core.js` 暴露 `setNavigate(fn)`，入口在定义完 `render` 后注册进来，`core.js` 只持有一个初始为空的函数引用。
 - **`node --check` 检查不了 import 解析**：它只做单文件语法检查，`import { toast } from './js/core.js'` 里名字写错照样"通过"，到浏览器里才白屏报 `does not provide an export named`。所以 `deploy:check` 里做了一层静态对账：把 `app.js` 的 import 列表和 `core.js` 的 `export {...}` 列表取出来比对，并检查 `core.js` 是否反向出现了视图函数名（成环的早期信号）。
-- **缓存戳只需打在入口上**：其余模块没有 `?v=` 也不会吃到旧版本——静态资源响应带 `Cache-Control: no-cache` 与含 `mtime` 的 `ETag`，浏览器每次都会回来要 304 或新字节。
+- **不手写缓存戳**：`index.html` 不拼 `?v=N`，入口与子模块统一靠静态资源响应的 `Cache-Control: no-cache` 与含 `mtime` 的 `ETag`——浏览器每次都会回来要 304 或新字节，改前端不必手工递增版本号。
 - **`type="module"` 自带 defer**，普通脚本（`js/dns-tools.js`）在它之前执行完毕，所以模块里可以直接用 `window.DNSTools`。
 
 
@@ -558,7 +558,7 @@ DUMP_ROUTES=1 SEED_ACCOUNT=1 npm run ui   # 调试用：把每条路由的完整
 - **写入面**——只读根文件系统下，任何**字面量**写盘路径都不该落在数据卷之外（路径来自变量的无法静态判定，脚本会明确标为「跳过」而不是假装通过）
 - **进程级防护**——`uncaughtException` 有兜底、`unhandledRejection` 显式注册且**不会被升级成退出**（漏掉它，一次请求的疏漏就会变成重启循环，而且这种"删掉一行就静默退化"的改动最容易在整理代码时发生）
 - **运行时**（加 `--base http://host:port` 时）——`/api/health` 真的回 200 且是毫秒级、`/api/ready` 回 200
-- **版本号一致性**——`package.json` 的版本必须和前端页脚、设置页卡片、README 标题与路线图对得上；`index.html` 必须带 `app.js?v=N` 缓存戳。版本号是用户报 bug 时唯一能提供的信息，四处漂移就等于永远对不上代码
+- **版本号一致性**——`package.json` 的版本必须和前端页脚、设置页卡片、README 标题与路线图对得上；`index.html` 直接引用 `app.js`（无手写缓存戳，由 ETag/no-cache 负责更新）。版本号是用户报 bug 时唯一能提供的信息，四处漂移就等于永远对不上代码
 - **前端模块边界**——`app.js` 从 `js/core.js` 导入的每个名字都必须真的被导出、`core.js` 不得反向引用视图层（`setView(` / `viewDashboard(` 这类），否则浏览器里就是一句 `does not provide an export named` 的白屏，而 `node --check` 单文件语法检查**看不见 import 解析失败**
 
 

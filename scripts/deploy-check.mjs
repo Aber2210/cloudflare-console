@@ -277,10 +277,13 @@ skip('变量路径的写入', '由 store.js 的 DATA_DIR 派生，静态无法�
     if (found) ok(`版本号一致：${where}（${short}）`);
     else fail(`版本号一致：${where}`, `package.json 是 ${pkg.version}（${short}），这里对不上`);
   }
-  // 前端脚本换了内容就必须换缓存戳，否则老页面会继续跑旧 app.js 直到用户硬刷新
-  const stamp = /app\.js\?v=(\d+)/.exec(read('public/index.html'));
-  if (stamp) ok(`index.html 带缓存戳（app.js?v=${stamp[1]}）`);
-  else fail('index.html 带缓存戳', 'app.js 的引用没有 ?v=N，改前端后老页面不会更新');
+  // 缓存策略唯一：静态资源响应 Cache-Control: no-cache + 含 mtime 的 ETag；index.html 不再手写 ?v= 缓存戳
+  // （旧口径依赖人工递增数字，易漏改且只覆盖入口文件）
+  const idxHtml = read('public/index.html');
+  const legacyStamp = /\?v=\d+/.test(idxHtml);
+  const appRef = /<script type="module" src="app\.js"><\/script>/.test(idxHtml);
+  if (!legacyStamp && appRef) ok('index.html 无手写 ?v= 缓存戳（统一 ETag + no-cache 重验证）');
+  else fail('index.html 缓存策略（ETag + no-cache）', legacyStamp ? '仍存在 ?v=N 手写缓存戳' : 'app.js 模块引用缺失或格式变化');
 }
 
 // ---------------- 8. 前端模块边界：全量对账 ----------------
@@ -438,7 +441,7 @@ skip('变量路径的写入', '由 store.js 的 DATA_DIR 派生，静态无法�
   {
     const html = read('public/index.html');
     const iTools = html.indexOf('js/dns-tools.js');
-    const iApp = html.indexOf('app.js?v=');
+    const iApp = html.indexOf('src="app.js"');
     if (iTools < 0) fail('index.html 引入 js/dns-tools.js', '没找到引用；DNS 导入导出会缺工具函数');
     else if (iApp < 0) skip('dns-tools 的加载顺序', 'index.html 里找不到 app.js 引用');
     else if (iTools > iApp) fail('js/dns-tools.js 在 app.js 之前加载', '顺序反了只会在点导入/导出时才 ReferenceError');
