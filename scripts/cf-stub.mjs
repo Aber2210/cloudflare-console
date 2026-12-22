@@ -132,6 +132,7 @@ const PAGES = new Map([['demo-site', {
   production_branch: 'main',
   domains: ['demo.pages.dev'],
   created_on: '2026-10-01T08:00:00Z',
+  canonical_deployment: { id: 'dep-demo-3', environment: 'production', url: 'https://demo-site.pages.dev' },
 }]]);
 // 缓存规则与页面规则：必须状态化，否则"编辑后读回还是旧值"验不出来。
 // （缓存规则在 rulesets 里，页面规则有显式 priority——用"删除再新建"来改会打乱顺序，这正是加编辑入口的原因）
@@ -318,14 +319,90 @@ const pageDomainsOf = (name) => {
   return PAGES_DOMAINS.get(name);
 };
 
-const PAGES_DEPS = new Map([['demo-site', [{
-  id: 'dep-demo-1',
-  environment: 'production',
-  url: 'https://demo-site.pages.dev',
-  created_on: '2026-10-20T08:00:00Z',
-  deployment_trigger: { metadata: { branch: 'main' } },
-  latest_stage: { status: 'success' },
-}]]]);
+const PAGES_DEPS = new Map([['demo-site', [
+  {
+    id: 'dep-demo-3',
+    environment: 'production',
+    url: 'https://demo-site.pages.dev',
+    created_on: '2026-10-22T08:00:00Z',
+    modified_on: '2026-10-22T08:05:00Z',
+    deployment_trigger: { type: 'github:push', metadata: { branch: 'main', commit_hash: 'abc1234', commit_message: 'Update hero' } },
+    latest_stage: { name: 'deploy', status: 'success' },
+    stages: [
+      { name: 'queued', status: 'success' },
+      { name: 'initialize', status: 'success' },
+      { name: 'build', status: 'success' },
+      { name: 'deploy', status: 'success' },
+    ],
+    build_config: { build_command: 'npm run build', destination_dir: 'dist', root_dir: '' },
+  },
+  {
+    id: 'dep-demo-2',
+    environment: 'preview',
+    url: 'https://feat-login.demo-site.pages.dev',
+    created_on: '2026-10-21T09:00:00Z',
+    modified_on: '2026-10-21T09:01:00Z',
+    deployment_trigger: { type: 'github:push', metadata: { branch: 'feat-login', commit_hash: 'def5678', commit_message: 'Add login' } },
+    latest_stage: { name: 'build', status: 'failure' },
+    stages: [
+      { name: 'queued', status: 'success' },
+      { name: 'initialize', status: 'success' },
+      { name: 'build', status: 'failure' },
+    ],
+    build_config: { build_command: 'npm run build', destination_dir: 'dist', root_dir: '' },
+  },
+  {
+    id: 'dep-demo-1',
+    environment: 'production',
+    url: 'https://demo-site.pages.dev',
+    created_on: '2026-10-20T08:00:00Z',
+    modified_on: '2026-10-20T08:05:00Z',
+    deployment_trigger: { type: 'github:push', metadata: { branch: 'main', commit_hash: '0011223', commit_message: 'Initial release' } },
+    latest_stage: { name: 'deploy', status: 'success' },
+    stages: [
+      { name: 'queued', status: 'success' },
+      { name: 'initialize', status: 'success' },
+      { name: 'build', status: 'success' },
+      { name: 'deploy', status: 'success' },
+    ],
+    build_config: { build_command: 'npm run build', destination_dir: 'dist', root_dir: '' },
+  },
+]]]);
+const PAGES_LOGS = new Map([
+  ['dep-demo-3', { data: [
+    { line: 'Cloning repository...', ts: '2026-10-22T08:00:01Z' },
+    { line: 'npm run build', ts: '2026-10-22T08:01:12Z' },
+    { line: 'Deployment complete', ts: '2026-10-22T08:05:00Z' },
+  ], includes_container_logs: false, total: 3 }],
+  ['dep-demo-2', { data: [
+    { line: 'Cloning repository...', ts: '2026-10-21T09:00:01Z' },
+    { line: 'Error: build failed', ts: '2026-10-21T09:01:00Z' },
+  ], includes_container_logs: false, total: 2 }],
+  ['dep-demo-1', { data: [
+    { line: 'Cloning repository...', ts: '2026-10-20T08:00:01Z' },
+    { line: 'Deployment complete', ts: '2026-10-20T08:05:00Z' },
+  ], includes_container_logs: false, total: 2 }],
+]);
+const createPageDeployment = (name, project, deps, branch) => {
+  let n = deps.length + 1;
+  while (deps.some((d) => d.id === `dep-${name}-${n}` || d.id === `dep-${n}`)) n++;
+  const dep = {
+    id: `dep-${name}-${n}`,
+    environment: branch === project.production_branch ? 'production' : 'preview',
+    url: `https://${branch === project.production_branch ? name : `${branch}.${name}`}.pages.dev`,
+    created_on: new Date().toISOString(),
+    deployment_trigger: { type: 'ad_hoc', metadata: { branch } },
+    latest_stage: { name: 'queued', status: 'queued' },
+    stages: [{ name: 'queued', status: 'queued' }],
+  };
+  deps.unshift(dep);
+  PAGES_LOGS.set(dep.id, {
+    data: [{ line: 'Cloning repository...', ts: dep.created_on }],
+    includes_container_logs: false,
+    total: 1,
+  });
+  return dep;
+};
 
 // R2 桶配置：生命周期规则（整体替换语义）与自定义域（增删改）
 // 必须状态化：PUT 之后 GET 要能读回，「添加一条不会删掉另一条」才验得出来
@@ -406,8 +483,14 @@ const server = http.createServer((req, res) => {
     [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/email/routing/addresses$`), ['GET', 'POST']],
     [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/email/routing/addresses/[^/]+$`), ['GET', 'DELETE']],
     [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/pages/projects$`), ['GET', 'POST']],
+    [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/pages/projects/[^/]+$`), ['PATCH', 'DELETE']],
     [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/pages/projects/[^/]+/domains$`), ['GET', 'POST']],
     [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/pages/projects/[^/]+/domains/[^/]+$`), ['GET', 'PATCH', 'DELETE']],
+    [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/pages/projects/[^/]+/deployments$`), ['GET', 'POST']],
+    [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/pages/projects/[^/]+/deployments/[^/]+$`), ['GET', 'DELETE']],
+    [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/pages/projects/[^/]+/deployments/[^/]+/retry$`), ['POST']],
+    [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/pages/projects/[^/]+/deployments/[^/]+/rollback$`), ['POST']],
+    [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/pages/projects/[^/]+/deployments/[^/]+/history/logs$`), ['GET']],
     [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/r2/buckets$`), ['GET']],
     [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/r2/buckets/[^/]+/cors$`), ['GET', 'PUT', 'DELETE']],
     [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/rulesets$`), ['GET']],
@@ -937,24 +1020,24 @@ const server = http.createServer((req, res) => {
     }
     return send(200, { success: true, result: [...PAGES.values()] });
   }
-  const pg = /^\/client\/v4\/accounts\/[a-f0-9]{32}\/pages\/projects\/([^/]+)(?:\/(deployments|domains)(?:\/([^/]+))?)?$/.exec(url.pathname);
+  const pg = /^\/client\/v4\/accounts\/[a-f0-9]{32}\/pages\/projects\/([^/]+)(?:\/(.*))?$/.exec(url.pathname);
   if (pg) {
     const name = decodeURIComponent(pg[1]);
-    const sub = pg[2] || null;
-    const isDeps = sub === 'deployments';
-    const isDomains = sub === 'domains';
-    const domainName = pg[3] ? decodeURIComponent(pg[3]) : null;
+    const rest = pg[2] || '';
+    const segs = rest ? rest.split('/') : [];
     const project = PAGES.get(name);
     if (!project) return send(404, { success: false, errors: [{ code: 8000002, message: 'project not found' }] });
-    if (!sub && req.method === 'DELETE') {
+    if (!rest && req.method === 'DELETE') {
       PAGES.delete(name);
+      for (const d of PAGES_DEPS.get(name) || []) PAGES_LOGS.delete(d.id);
       PAGES_DEPS.delete(name);
       PAGES_DOMAINS.delete(name);
       return send(200, { success: true, result: null });
     }
     // ---- 自定义域名 ----
-    if (isDomains) {
+    if (segs[0] === 'domains') {
       const list = pageDomainsOf(name);
+      const domainName = segs[1] ? decodeURIComponent(segs[1]) : null;
       if (!domainName) {
         if (req.method === 'POST') {
           let raw = '';
@@ -990,30 +1073,75 @@ const server = http.createServer((req, res) => {
       }
       return send(200, { success: true, result: list[at] });
     }
-    if (isDeps && req.method === 'GET') {
-      return send(200, { success: true, result: PAGES_DEPS.get(name) || [] });
-    }
-    if (isDeps && req.method === 'POST') {
-      let raw = '';
-      req.on('data', (c) => { raw += c; });
-      req.on('end', () => {
-        let body = {};
-        try { body = JSON.parse(raw || '{}'); } catch { /* 下面按非法处理 */ }
-        const branch = String(body.branch || project.production_branch);
-        const dep = {
-          id: `dep-${(PAGES_DEPS.get(name) || []).length + 1}`,
-          environment: branch === project.production_branch ? 'production' : 'preview',
-          url: `https://${branch === project.production_branch ? name : `${branch}.${name}`}.pages.dev`,
-          created_on: new Date().toISOString(),
-          deployment_trigger: { metadata: { branch } },
-          latest_stage: { status: 'queued' },
-        };
-        const list = PAGES_DEPS.get(name) || [];
-        list.unshift(dep);
-        PAGES_DEPS.set(name, list);
+    // ---- 部署（列表 / 触发 / 详情 / 删除 / 重试 / 回滚 / 构建日志）----
+    if (segs[0] === 'deployments') {
+      const deps = PAGES_DEPS.get(name) || [];
+      if (segs.length === 1) {
+        if (req.method === 'GET') return send(200, { success: true, result: deps });
+        if (req.method === 'POST') {
+          let raw = '';
+          req.on('data', (c) => { raw += c; });
+          req.on('end', () => {
+            let body = {};
+            try { body = JSON.parse(raw || '{}'); } catch { /* 下面按非法处理 */ }
+            const dep = createPageDeployment(name, project, deps, String(body.branch || project.production_branch));
+            return send(200, { success: true, result: dep });
+          });
+          return;
+        }
+        return send(405, { success: false, errors: [{ code: 1040, message: 'method not allowed' }] });
+      }
+      const depId = decodeURIComponent(segs[1]);
+      const action = segs.slice(2).join('/');
+      const at = deps.findIndex((d) => d.id === depId);
+      if (at < 0) return send(404, { success: false, errors: [{ code: 8000020, message: 'deployment not found' }] });
+      const dep = deps[at];
+      if (!action) {
+        if (req.method === 'GET') return send(200, { success: true, result: dep });
+        if (req.method === 'DELETE') {
+          if (dep.environment === 'production') {
+            return send(400, { success: false, errors: [{ code: 8000021, message: 'cannot delete a production deployment' }] });
+          }
+          const branch = dep.deployment_trigger?.metadata?.branch;
+          const latestSameBranch = deps.find((d) => (d.deployment_trigger?.metadata?.branch || null) === (branch || null));
+          if (latestSameBranch && latestSameBranch.id === dep.id) {
+            return send(400, { success: false, errors: [{ code: 8000022, message: 'cannot delete the latest deployment for a branch' }] });
+          }
+          deps.splice(at, 1);
+          PAGES_LOGS.delete(depId);
+          return send(200, { success: true, result: null });
+        }
+        return send(405, { success: false, errors: [{ code: 1040, message: 'method not allowed' }] });
+      }
+      if (action === 'history/logs' && req.method === 'GET') {
+        return send(200, {
+          success: true,
+          result: PAGES_LOGS.get(depId) || { data: [], includes_container_logs: false, total: 0 },
+        });
+      }
+      if (action === 'rollback' && req.method === 'POST') {
+        if (dep.environment !== 'production' || dep.latest_stage?.status !== 'success') {
+          return send(400, {
+            success: false,
+            errors: [{ code: 8000030, message: 'only a previous successful production deployment can be rolled back to' }],
+          });
+        }
+        const cur = project.canonical_deployment?.id
+          || (deps.find((d) => d.environment === 'production' && d.latest_stage?.status === 'success') || {}).id;
+        if (dep.id === cur) {
+          return send(400, { success: false, errors: [{ code: 8000031, message: 'deployment is already the active production deployment' }] });
+        }
+        project.canonical_deployment = { id: dep.id, environment: dep.environment, url: dep.url };
         return send(200, { success: true, result: dep });
-      });
-      return;
+      }
+      if (action === 'retry' && req.method === 'POST') {
+        if (!['failure', 'canceled'].includes(dep.latest_stage?.status)) {
+          return send(400, { success: false, errors: [{ code: 8000032, message: 'only failed or canceled deployments can be retried' }] });
+        }
+        const branch = dep.deployment_trigger?.metadata?.branch || project.production_branch;
+        return send(200, { success: true, result: createPageDeployment(name, project, deps, branch) });
+      }
+      return send(405, { success: false, errors: [{ code: 1040, message: 'method not allowed' }] });
     }
     return send(405, { success: false, errors: [{ code: 1040, message: 'method not allowed' }] });
   }

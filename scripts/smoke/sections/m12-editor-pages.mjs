@@ -271,6 +271,17 @@ export async function run() {
       pgDenied.status === 403 && /pages/.test(pgDeniedBody.error || ''),
       `${pgDenied.status} ${pgDeniedBody.error}`);
 
+    // Pages 部署回滚同属 pages 写区域：未授权 403，授权后通过写区域校验落到上游校验（当前生产回滚 → 400）
+    const pgRollback = () => fetch(`${base}/api/cf/${accId}/accounts/${cfAcc}/pages/projects/demo-site/deployments/dep-demo-3/rollback`, {
+      method: 'POST', headers: ed, body: '{}',
+    });
+    const pgRbDenied = await pgRollback();
+    await setAreas(['pages']);
+    const pgRbAllowed = await pgRollback();
+    check('Pages 部署回滚未授予 pages 时 403、授予后放行到上游校验（400）',
+      pgRbDenied.status === 403 && pgRbAllowed.status === 400,
+      `${pgRbDenied.status}/${pgRbAllowed.status}`);
+
     // DNSSEC 归入 dns 写区域：查看状态、启用/禁用（读回真实状态，不是只回 200）
     const dnssecUrl = `${base}/api/cf/${accId}/zones/${Z1}/dnssec`;
     await setAreas(['dns']);
@@ -593,6 +604,82 @@ export async function run() {
       paths.some((p) => /^POST .*\/pages\/projects$/.test(p))
         && paths.some((p) => /^DELETE .*\/pages\/projects\/fresh-site$/.test(p)),
       JSON.stringify(paths.slice(0, 6)));
+
+    // ===== N94：Pages 部署生命周期（详情/日志 / 重试 / 回滚 / 删除预览）=====
+    const demoDepsUrl = `${projectsUrl}/demo-site/deployments`;
+    const projList = async () => {
+      const j = await (await fetch(projectsUrl, { headers: H })).json();
+      return (j.result || []).find((p) => p.name === 'demo-site') || {};
+    };
+    const demoDeps0 = (await (await fetch(demoDepsUrl, { headers: H })).json()).result || [];
+    check('Pages 部署夹具形状（3 条：2 个成功生产 + 1 个失败预览）',
+      demoDeps0.length === 3
+        && demoDeps0.filter((d) => d.environment === 'production' && d.latest_stage?.status === 'success').length === 2
+        && demoDeps0.some((d) => d.environment === 'preview' && d.latest_stage?.status === 'failure')
+        && (await projList()).canonical_deployment?.id === 'dep-demo-3',
+      JSON.stringify(demoDeps0.map((d) => `${d.id}:${d.environment}:${d.latest_stage?.status}`)));
+
+    const logsRes = await fetch(`${demoDepsUrl}/dep-demo-3/history/logs`, { headers: H });
+    const logsBody = await logsRes.json();
+    check('Pages 构建日志返回 result.data[line/ts] 与 total',
+      logsRes.status === 200 && Array.isArray(logsBody.result?.data)
+        && logsBody.result.data.length === 3 && typeof logsBody.result.data[0].line === 'string'
+        && typeof logsBody.result.data[0].ts === 'string' && typeof logsBody.result.total === 'number',
+      JSON.stringify(logsBody.result?.data?.[0] || logsBody).slice(0, 140));
+
+    const detailRes = await fetch(`${demoDepsUrl}/dep-demo-3`, { headers: H });
+    const detailBody = await detailRes.json();
+    check('Pages 部署详情返回阶段列表与构建配置',
+      detailRes.status === 200 && detailBody.result?.id === 'dep-demo-3'
+        && Array.isArray(detailBody.result?.stages) && detailBody.result.stages.length >= 4
+        && detailBody.result?.build_config?.build_command === 'npm run build',
+      JSON.stringify(detailBody.result?.build_config || detailBody).slice(0, 140));
+
+    const unkLogs = await fetch(`${demoDepsUrl}/dep-nope/history/logs`, { headers: H });
+    check('未知部署的日志返回 404', unkLogs.status === 404, String(unkLogs.status));
+
+    // 回滚：当前生产 / 预览失败部署都拒绝；旧的成功生产部署成功并切换 canonical
+    const rbCur = await fetch(`${demoDepsUrl}/dep-demo-3/rollback`, { method: 'POST', headers: H, body: '{}' });
+    const rbPrev = await fetch(`${demoDepsUrl}/dep-demo-2/rollback`, { method: 'POST', headers: H, body: '{}' });
+    const rbOk = await fetch(`${demoDepsUrl}/dep-demo-1/rollback`, { method: 'POST', headers: H, body: '{}' });
+    const rbBody = await rbOk.json();
+    const projAfterRb = await projList();
+    check('回滚只允许切到旧的成功生产部署（当前生产/预览 400，旧成功生产 200 并更新 canonical）',
+      rbCur.status === 400 && rbPrev.status === 400 && rbOk.status === 200
+        && rbBody.result?.id === 'dep-demo-1' && projAfterRb.canonical_deployment?.id === 'dep-demo-1',
+      `${rbCur.status}/${rbPrev.status}/${rbOk.status} canonical=${projAfterRb.canonical_deployment?.id}`);
+
+    // 重试：只有失败部署可重试，新建同一个分支的队列中预览部署
+    const retryFailed = await fetch(`${demoDepsUrl}/dep-demo-2/retry`, { method: 'POST', headers: H, body: '{}' });
+    const retryBody = await retryFailed.json();
+    const retryOkDep = await fetch(`${demoDepsUrl}/dep-demo-1/retry`, { method: 'POST', headers: H, body: '{}' });
+    const depsAfterRetry = (await (await fetch(demoDepsUrl, { headers: H })).json()).result || [];
+    check('失败部署可重试（新建同分支 queued 预览部署），成功部署重试被拒（400）',
+      retryFailed.status === 200 && retryBody.result?.environment === 'preview'
+        && retryBody.result?.latest_stage?.status === 'queued'
+        && retryBody.result?.deployment_trigger?.metadata?.branch === 'feat-login'
+        && retryOkDep.status === 400
+        && depsAfterRetry.length === 4 && depsAfterRetry[0].id === retryBody.result.id,
+      `${retryFailed.status}/${retryOkDep.status} ${JSON.stringify(depsAfterRetry.map((d) => d.id))}`);
+
+    // 删除：最新分支部署（刚重试出来的那个）400、生产部署 400；旧预览（已有更新重试）200；再删 404
+    const delLatest = await fetch(`${demoDepsUrl}/${encodeURIComponent(retryBody.result.id)}?force=true`, { method: 'DELETE', headers: H });
+    const delOldPrev = await fetch(`${demoDepsUrl}/dep-demo-2?force=true`, { method: 'DELETE', headers: H });
+    const delProd = await fetch(`${demoDepsUrl}/dep-demo-1?force=true`, { method: 'DELETE', headers: H });
+    const delGone = await fetch(`${demoDepsUrl}/dep-demo-2?force=true`, { method: 'DELETE', headers: H });
+    const depsAfterDel = (await (await fetch(demoDepsUrl, { headers: H })).json()).result || [];
+    check('删除部署：最新分支/生产/已删除分别 400/400/404，旧预览 200 且读回消失',
+      delLatest.status === 400 && delOldPrev.status === 200 && delProd.status === 400 && delGone.status === 404
+        && depsAfterDel.length === 3 && !depsAfterDel.some((d) => d.id === 'dep-demo-2'),
+      `${delLatest.status}/${delOldPrev.status}/${delProd.status}/${delGone.status} ${JSON.stringify(depsAfterDel.map((d) => d.id))}`);
+
+    const au2 = await (await fetch(`${base}/api/audit?q=pages&limit=50`, { headers: H })).json();
+    const paths2 = (au2.entries || []).map((e) => `${e.method} ${e.path}`);
+    check('Pages 回滚 / 重试 / 删除部署都写进了审计',
+      paths2.some((p) => /^POST .*\/pages\/projects\/demo-site\/deployments\/dep-demo-1\/rollback$/.test(p))
+        && paths2.some((p) => /^POST .*\/pages\/projects\/demo-site\/deployments\/dep-demo-2\/retry$/.test(p))
+        && paths2.some((p) => /^DELETE .*\/pages\/projects\/demo-site\/deployments\/dep-demo-2$/.test(p)),
+      JSON.stringify(paths2.slice(0, 10)));
   }
 
 }

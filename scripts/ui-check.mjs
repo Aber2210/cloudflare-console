@@ -3077,6 +3077,88 @@ try {
     else if (!pgDom.hint) errors.push('域名面板没有提示 CNAME 指向');
     else console.log('Pages 自定义域名: 正常');
 
+    // ===== Pages 部署生命周期：详情/日志 → 重试失败预览 → 回滚旧生产 → 删除旧预览 =====
+    const pgDep = await evaluate(`(async () => {
+      const waitFor = async (cond, ms = 8000) => {
+        const until = Date.now() + ms;
+        while (Date.now() < until) {
+          if (cond()) return true;
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        return !!cond();
+      };
+      const panel = () => document.getElementById('pg-detail');
+      const txt = () => (panel() || {}).textContent || '';
+      const history = document.querySelector('[data-pg="demo-site"]');
+      if (!history) return { err: 'no-history-entry' };
+      history.click();
+      await waitFor(() => document.querySelectorAll('[data-pg-dep-logs]').length === 3, 6000);
+      const rows0 = document.querySelectorAll('[data-pg-dep-logs]').length;
+      const curProd0 = /当前生产/.test(txt());
+      const rollback0 = document.querySelector('[data-pg-dep-rollback="dep-demo-1"]');
+      const retry0 = document.querySelector('[data-pg-dep-retry="dep-demo-2"]');
+      if (!rollback0 || !retry0) return { err: 'missing-actions', rows0, curProd0 };
+      // 部署详情 + 构建日志
+      document.querySelector('[data-pg-dep-logs="dep-demo-3"]').click();
+      await waitFor(() => /Deployment complete/.test(txt()), 6000);
+      const logText = txt();
+      const detailOk = /npm run build/.test(logText) && /Deployment complete/.test(logText)
+        && !!document.querySelector('[data-pg-dep-back]');
+      document.querySelector('[data-pg-dep-back]').click();
+      await waitFor(() => document.querySelectorAll('[data-pg-dep-logs]').length === 3, 6000);
+      // 重试失败预览（dep-demo-2）→ 新增一条 queued 预览部署
+      document.querySelector('[data-pg-dep-retry="dep-demo-2"]').click();
+      await waitFor(() => document.querySelectorAll('[data-pg-dep-logs]').length === 4, 8000);
+      const rowsAfterRetry = document.querySelectorAll('[data-pg-dep-logs]').length;
+      const newest = document.querySelector('[data-pg-dep-logs]');
+      const newestId = newest ? newest.dataset.pgDepLogs : '';
+      // 回滚到旧成功生产（dep-demo-1）
+      const rb = document.querySelector('[data-pg-dep-rollback="dep-demo-1"]');
+      if (!rb) return { rows0, curProd0, detailOk, rowsAfterRetry, newestId, err: 'no-rollback' };
+      rb.click();
+      await waitFor(() => !!document.querySelector('[data-modal-ok]'), 4000);
+      const ok = document.querySelector('[data-modal-ok]');
+      if (!ok) return { rows0, curProd0, detailOk, rowsAfterRetry, newestId, err: 'no-rollback-dialog' };
+      ok.click();
+      // 回滚后整页重载：重新打开部署历史，当前生产徽标应落到 dep-demo-1
+      await waitFor(() => !!document.getElementById('pg-create')
+        && document.querySelectorAll('#pg-detail [data-pg-dep-logs]').length === 0, 8000);
+      document.querySelector('[data-pg="demo-site"]').click();
+      await waitFor(() => document.querySelectorAll('[data-pg-dep-logs]').length === 4, 8000);
+      const rowOf = (id) => {
+        const b = document.querySelector('[data-pg-dep-logs="' + id + '"]');
+        return b ? b.closest('tr') : null;
+      };
+      const rbRow = rowOf('dep-demo-1');
+      const curRow = rowOf('dep-demo-3');
+      const badgeOnDep1 = !!rbRow && /当前生产/.test(rbRow.textContent || '');
+      const badgeOnDep3 = !!curRow && /当前生产/.test(curRow.textContent || '');
+      // 重试产生了更新的 feat-login 预览，旧失败预览 dep-demo-2 此时可删除
+      const del = document.querySelector('[data-pg-dep-del="dep-demo-2"]');
+      if (!del) return { rows0, curProd0, detailOk, rowsAfterRetry, newestId, badgeOnDep1, badgeOnDep3, err: 'no-delete-btn' };
+      del.click();
+      await waitFor(() => !!document.querySelector('[data-modal-ok]'), 4000);
+      const ok2 = document.querySelector('[data-modal-ok]');
+      if (!ok2) return { rows0, curProd0, detailOk, rowsAfterRetry, badgeOnDep1, badgeOnDep3, err: 'no-delete-dialog' };
+      ok2.click();
+      await waitFor(() => document.querySelectorAll('[data-pg-dep-logs]').length === 3
+        && !document.querySelector('[data-pg-dep-logs="dep-demo-2"]'), 8000);
+      return {
+        rows0, curProd0, detailOk, rowsAfterRetry, newestId, badgeOnDep1, badgeOnDep3,
+        rowsFinal: document.querySelectorAll('[data-pg-dep-logs]').length,
+        stillThere: !!document.querySelector('[data-pg-dep-logs="dep-demo-2"]'),
+      };
+    })()`);
+    console.log('Pages 部署生命周期:', JSON.stringify(pgDep));
+    if (pgDep.err) errors.push(`Pages 部署流程中断（${pgDep.err}）`);
+    else if (pgDep.rows0 !== 3) errors.push(`Pages 部署历史初始应有 3 条，实际 ${pgDep.rows0}`);
+    else if (!pgDep.curProd0) errors.push('Pages 部署历史没有标出「当前生产」');
+    else if (!pgDep.detailOk) errors.push('Pages 部署详情/构建日志没有显示（缺构建日志、构建配置或返回按钮）');
+    else if (pgDep.rowsAfterRetry !== 4) errors.push(`重试失败部署后部署历史应为 4 条，实际 ${pgDep.rowsAfterRetry}`);
+    else if (!pgDep.badgeOnDep1 || pgDep.badgeOnDep3) errors.push('回滚后「当前生产」徽标没有切换到 dep-demo-1');
+    else if (pgDep.rowsFinal !== 3 || pgDep.stillThere) errors.push(`删除旧预览部署后列表应回到 3 条，实际 ${pgDep.rowsFinal}`);
+    else console.log('Pages 部署生命周期: 正常');
+
     // ===== 移动端 390px：带数据的页面（此前只查了空态页面）=====
     // README 里"手机断点 390px 无整页横向滚动"这条承诺，最容易被表格 / 批量操作条打破；
     // 空态页面没有表格也没有批量条，查了等于没查。
@@ -3312,6 +3394,26 @@ try {
       if (pgDomGuard.missing) errors.push('editor 打不开 Pages 域名面板（前置失败，断言不可信）');
       else if (!pgDomGuard.add) errors.push('域名面板的「添加」没有过写守卫（editor 可点，点了才 403）');
       else if (pgDomGuard.del === false) errors.push('域名面板的「解绑」没有过写守卫');
+
+      // 部署历史面板同样独立渲染：回滚 / 重试 / 删除写按钮必须置灰，日志与刷新是只读入口
+      await evaluate(`document.querySelector('[data-pg="demo-site"]').click()`);
+      await sleep(1400);
+      const pgDepGuard = await evaluate(`(() => {
+        const writeBtns = [...document.querySelectorAll('[data-pg-dep-rollback],[data-pg-dep-retry],[data-pg-dep-del]')];
+        const logs = document.querySelector('[data-pg-dep-logs]');
+        const refresh = document.querySelector('[data-pg-dep-refresh]');
+        return {
+          count: writeBtns.length,
+          allDis: writeBtns.length > 0 && writeBtns.every((b) => b.disabled),
+          logsDis: logs ? !!logs.disabled : null,
+          refreshDis: refresh ? !!refresh.disabled : null,
+        };
+      })()`);
+      console.log('editor · Pages 部署面板:', JSON.stringify(pgDepGuard));
+      if (!pgDepGuard.count) errors.push('editor 打不开 Pages 部署面板（前置失败，断言不可信）');
+      else if (!pgDepGuard.allDis) errors.push('部署面板的「回滚 / 重试 / 删除」没有过写守卫（editor 可点，点了才 403）');
+      else if (pgDepGuard.logsDis === true) errors.push('「日志」是只读入口，不该被置灰');
+      else if (pgDepGuard.refreshDis === true) errors.push('「刷新」是只读入口，不该被置灰');
     }
 
     await evaluate(`location.hash = '#/cache'`);

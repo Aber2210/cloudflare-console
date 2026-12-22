@@ -427,6 +427,35 @@ async function checkReadOnly(ctx) {
 
     const pages = await api(`/accounts/${ctx.accountId}/pages/projects`);
     shape('Pages 项目形状（数组 + name）', pages, ['name']);
+    {
+      const pageList = Array.isArray(pages.body && pages.body.result) ? pages.body.result : [];
+      const pj = pageList[0];
+      if (pages.status === 200 && pj) {
+        const pdeps = await api(`/accounts/${ctx.accountId}/pages/projects/${encodeURIComponent(pj.name)}/deployments`);
+        const dlist = Array.isArray(pdeps.body && pdeps.body.result) ? pdeps.body.result : null;
+        const depShapeOk = pdeps.status === 200 && Array.isArray(dlist)
+          && dlist.every((d) => typeof d.id === 'string' && typeof d.environment === 'string'
+            && d.latest_stage && typeof d.latest_stage.status === 'string');
+        record('Pages 部署列表形状（id / environment / latest_stage.status）',
+          depShapeOk ? 'ok' : ([403, 404].includes(pdeps.status) ? 'skip' : 'fail'),
+          `${pdeps.status}${dlist ? ` ${dlist.length} 条` : ''}`);
+        const d0 = first(dlist) || {};
+        if (depShapeOk && d0.id) {
+          const logs = await api(`/accounts/${ctx.accountId}/pages/projects/${encodeURIComponent(pj.name)}/deployments/${encodeURIComponent(d0.id)}/history/logs`);
+          const lb = logs.body && logs.body.result;
+          const logOk = logs.status === 200 && !!lb && Array.isArray(lb.data)
+            && (lb.data.length === 0 || (typeof lb.data[0].line === 'string' && typeof lb.data[0].ts === 'string'));
+          record('Pages 部署构建日志形状（result.data[line/ts]）',
+            logOk ? 'ok' : ([403, 404].includes(logs.status) ? 'skip' : 'fail'),
+            `${logs.status}${lb && Array.isArray(lb.data) ? ` ${lb.data.length} 行` : ''}`);
+        } else {
+          record('Pages 部署构建日志形状（result.data[line/ts]）', 'skip', '没有可用部署');
+        }
+      } else {
+        record('Pages 部署列表形状（id / environment / latest_stage.status）', 'skip', '没有 Pages 项目');
+        record('Pages 部署构建日志形状（result.data[line/ts]）', 'skip', '没有 Pages 项目');
+      }
+    }
 
     const scripts = await api(`/accounts/${ctx.accountId}/workers/scripts`);
     shape('Workers 脚本形状（数组 + id）', scripts, ['id']);

@@ -24,7 +24,7 @@ export const AREA_OPTIONS = [
   ['kv', 'KV 存储（命名空间 / 键值 / 导入）'],
   ['r2', 'R2（桶 / 对象 / 生命周期 / 自定义域 / CORS；不含 S3 凭据）'],
   ['d1', 'D1 数据库（建库 / 删除 / SQL）'],
-  ['pages', 'Pages（建项目 / 触发部署 / 删除）'],
+  ['pages', 'Pages（建项目 / 触发部署 / 回滚 / 重试 / 删除部署与项目 / 项目设置）'],
 ];
 
 export const AREA_LABEL = {
@@ -132,13 +132,16 @@ export const WRITE_RULES = [
   ['[data-d1-del]', 'd1'],
   ['#d1-run', 'd1'],
 
-  // ---- Pages（建项目 / 触发部署 / 删除；"部署历史"是只读入口，不登记）----
+  // ---- Pages（建项目 / 触发部署 / 删除；部署日志、详情、刷新与「部署历史」是只读入口，不登记）----
   ['#pg-create', 'pages'],
   ['[data-pg-deploy]', 'pages'],
   ['[data-pg-del]', 'pages'],
   ['#pg-dom-add', 'pages'],
   ['[data-pgd-del]', 'pages'],
   ['[data-pgd-retry]', 'pages'],
+  ['[data-pg-dep-rollback]', 'pages'],
+  ['[data-pg-dep-retry]', 'pages'],
+  ['[data-pg-dep-del]', 'pages'],
 
   // ---- SSL / 设置 / 防火墙 / Email 路由 ----
   ['[data-set]', null],
