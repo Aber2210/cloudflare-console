@@ -1,0 +1,87 @@
+services:
+  cloudflare-console:
+    build: .
+    container_name: cloudflare-console
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 15s
+    # 默认只监听本机，强制经反向代理（TLS）暴露；如需局域网直连改为 "8091:8080"
+    ports:
+      - "127.0.0.1:8091:8080"
+    environment:
+      # 必填：未设置时 compose 会拒绝启动（避免默认口令上线）
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:?请在 .env 中设置 ADMIN_PASSWORD（至少 10 位）}
+      - ADMIN_USER=${ADMIN_USER:-admin}
+      # 显式固定密钥（推荐 openssl rand -hex 32）；不填则自动生成并保存在数据卷
+      - ENCRYPTION_KEY=${ENCRYPTION_KEY:-}
+      - JWT_SECRET=${JWT_SECRET:-}
+      # 运行环境：production 隐藏实现细节类提示；preview/local 显示（清单见 docs/HINTS.md）
+      - APP_ENV=${APP_ENV:-production}
+      # 显式覆盖上面的推断（on/off）
+      - DEV_HINTS=${DEV_HINTS:-}
+      # 登录之后的写操作限流（次/分钟）与 Prometheus 抓取令牌
+      - WRITE_RATE_PER_MIN=${WRITE_RATE_PER_MIN:-120}
+      - METRICS_TOKEN=${METRICS_TOKEN:-}
+      # 位于反向代理之后时设为 1，使登录限流按真实客户端 IP 计数
+      - TRUST_PROXY=${TRUST_PROXY:-0}
+      # 代理链层数：应用取 X-Forwarded-For 从右往左第 N 跳（默认 1）。
+      # 不要取最左段——$proxy_add_x_forwarded_for 会把客户端自带的伪造值留在最左。
+      - TRUST_PROXY_HOPS=${TRUST_PROXY_HOPS:-1}
+      # 绝对来源（如 https://cf.example.com）。设置后 REQUIRE_TLS 的 308 只用它，不再信任 Host 头
+      - PUBLIC_ORIGIN=${PUBLIC_ORIGIN:-}
+      # 反向代理已强制 HTTPS 时设为 1，应用层再做一次 308 兜底
+      - REQUIRE_TLS=${REQUIRE_TLS:-0}
+      # 允许经 API 控制台调用令牌/成员管理端点（默认关闭）
+      - ALLOW_TOKEN_MGMT=${ALLOW_TOKEN_MGMT:-0}
+      # 总览流量汇总参数
+      - OVERVIEW_TRAFFIC_ZONES=${OVERVIEW_TRAFFIC_ZONES:-20}
+      - ANALYTICS_TTL_MS=${ANALYTICS_TTL_MS:-300000}
+      - OVERVIEW_CONCURRENCY=${OVERVIEW_CONCURRENCY:-4}
+      # R2 传输限制
+      - R2_MAX_UPLOAD_MB=${R2_MAX_UPLOAD_MB:-64}
+      - R2_MAX_PART_MB=${R2_MAX_PART_MB:-32}
+      - R2_ALLOW_INSECURE=${R2_ALLOW_INSECURE:-0}
+      - WEBDAV_ALLOW_INSECURE=${WEBDAV_ALLOW_INSECURE:-0}
+      # 告警评估与 Webhook 安全默认值
+      - ALERT_INTERVAL_MS=${ALERT_INTERVAL_MS:-600000}
+      - ALERT_MAX_ZONES=${ALERT_MAX_ZONES:-30}
+      - ALERT_ALLOW_PRIVATE=${ALERT_ALLOW_PRIVATE:-0}
+      - ALERT_ALLOW_HTTP=${ALERT_ALLOW_HTTP:-0}
+      # 投递失败重试（次数 / 首次退避毫秒；队列在内存里，重启即清空）
+      - ALERT_RETRY_MAX=${ALERT_RETRY_MAX:-3}
+      - ALERT_RETRY_BASE_MS=${ALERT_RETRY_BASE_MS:-15000}
+      # Worker 异常率告警的最小样本量（低于该调用数的脚本不判定）
+      - ALERT_WORKER_MIN_REQUESTS=${ALERT_WORKER_MIN_REQUESTS:-20}
+      # 日志外发（留空关闭）：审计/告警历史的长期归档
+      - LOG_FORWARD_URL=${LOG_FORWARD_URL:-}
+      - LOG_FORWARD_SECRET=${LOG_FORWARD_SECRET:-}
+      - LOG_FORWARD_KINDS=${LOG_FORWARD_KINDS:-audit,alert}
+      - LOG_FORWARD_QUEUE_MAX=${LOG_FORWARD_QUEUE_MAX:-500}
+      - LOG_FORWARD_BATCH=${LOG_FORWARD_BATCH:-1}
+      - LOG_FORWARD_FLUSH_MS=${LOG_FORWARD_FLUSH_MS:-1000}
+      # 域名级授权：通配模式依赖 id → 域名 反查缓存
+      - ZONE_NAME_TTL_MS=${ZONE_NAME_TTL_MS:-600000}
+      # 日志轮转（审计 / 告警历史）
+      - AUDIT_MAX_MB=${AUDIT_MAX_MB:-8}
+      - AUDIT_KEEP=${AUDIT_KEEP:-5}
+      - AUDIT_MAX_READ=${AUDIT_MAX_READ:-50000}
+      - ALERT_HISTORY_MAX_MB=${ALERT_HISTORY_MAX_MB:-2}
+      - ALERT_HISTORY_KEEP=${ALERT_HISTORY_KEEP:-3}
+      - ALERT_HISTORY_MAX_READ=${ALERT_HISTORY_MAX_READ:-20000}
+      # 自动备份口令（可选）：注入后数据卷内不保存口令，整卷泄露也解不开远端备份。
+      # 优先用 _FILE 指向 Docker secrets 挂载的只读文件——环境变量的值会出现在 docker inspect 里。
+      - AUTOBACKUP_PASSPHRASE=${AUTOBACKUP_PASSPHRASE:-}
+      - AUTOBACKUP_PASSPHRASE_FILE=${AUTOBACKUP_PASSPHRASE_FILE:-}
+      - AUTOBACKUP_PASSPHRASE_CMD=${AUTOBACKUP_PASSPHRASE_CMD:-}
+    volumes:
+      - cf-console-data:/app/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  cf-console-data:

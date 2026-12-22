@@ -1,0 +1,440 @@
+// scripts/smoke/sections/m13-batch-kv-rules.mjs — DNS 批量删除、KV 键批量删除、规则编辑（缓存/页面/防火墙）
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import crypto from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
+import { S } from '../harness.mjs';
+
+export async function run() {
+  const {
+    BASE, DATA, ENV, ROOT, PORT, STUB_PORT, S3_PORT, WEBHOOK_PORT, ACCOUNT_ID, PNG,
+    check, startServer, waitReady, settlePassword,
+    stub, s3Stub, hookServer, seen, s3Seen, s3Store, mpuStore, hookSeen, extraServers,
+    require, DNSTools, s3mod, cryptoMod, server,
+    R2A, Z1, ZID, accId, actions, addBody, audit, authH, before, bin, certEval, certRule, content, created, exText, exitCode, health, hook, hookUrl, list, me, missing, mkRule, pkg, rs, storeMod, zones,
+  } = S;
+
+  console.log('\n== 43. DNS 记录批量删除（dns_records/batch） ==');
+  {
+    const stubPort = PORT + 270;
+    extraServers.push(spawn(process.execPath, [path.join(ROOT, 'scripts/cf-stub.mjs')], {
+      env: { ...process.env, STUB_PORT: String(stubPort) }, stdio: ['ignore', 'pipe', 'pipe'],
+    }));
+    for (let i = 0; i < 60; i++) {
+      try { await fetch(`http://127.0.0.1:${stubPort}/client/v4/zones`); break; } catch { /* not ready */ }
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-dnsbatch-'));
+    const port = PORT + 271;
+    extraServers.push(startServer({
+      PORT: String(port), DATA_DIR: dir, WRITE_RATE_PER_MIN: '100000', CF_API_PORT: String(stubPort),
+    }));
+    const base = `http://127.0.0.1:${port}`;
+    for (let i = 0; i < 300; i++) {
+      try { if ((await fetch(`${base}/api/health`)).ok) break; } catch { /* not ready */ }
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    const lg = await (await fetch(`${base}/api/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'tester', password: 'str0ng-pass-9' }),
+    })).json();
+    const H = { Authorization: `Bearer ${lg.token}`, 'Content-Type': 'application/json' };
+    const accRes = await (await fetch(`${base}/api/accounts`, {
+      method: 'POST', headers: H,
+      body: JSON.stringify({ name: 'DNS 批量', token: 'stub-token-abcdefghijklmnop' }),
+    })).json();
+    const accId = accRes.account.id;
+    const Z1 = 'c'.repeat(32);
+    const dnsUrl = `${base}/api/cf/${accId}/zones/${Z1}/dns_records`;
+    const listIds = async () => {
+      const j = await (await fetch(`${dnsUrl}?per_page=100`, { headers: H })).json();
+      return (j.result || []).map((r) => r.id);
+    };
+    const batch = (headers, body) => fetch(`${dnsUrl}/batch`, {
+      method: 'POST', headers, body: JSON.stringify(body),
+    });
+
+    const before = await listIds();
+    check('批量删除前有 3 条记录', before.length === 3, JSON.stringify(before));
+
+    const del = await batch(H, { deletes: [{ id: 'r1' }, { id: 'r2' }] });
+    const delBody = await del.json();
+    check('批量删除返回被删掉的那两条',
+      del.status === 200 && delBody.result && delBody.result.deletes.length === 2
+        && delBody.result.deletes.map((r) => r.id).join(',') === 'r1,r2',
+      JSON.stringify(delBody).slice(0, 160));
+
+    const after = await listIds();
+    check('删除后重新读取确实只剩 1 条（不是只回 200）',
+      after.length === 1 && after[0] === 'r3', JSON.stringify(after));
+
+    // 未知 id：与 CF 一致——不报错，只是不在结果里（前端据此提示"实际删除了几条"）
+    const ghost = await batch(H, { deletes: [{ id: 'nope-1' }] });
+    const ghostBody = await ghost.json();
+    check('未知 id 不报错，返回空 deletes（前端不会谎报删除数）',
+      ghost.status === 200 && ghostBody.result && ghostBody.result.deletes.length === 0,
+      JSON.stringify(ghostBody).slice(0, 120));
+
+    check('空操作被上游拒绝（400）',
+      (await batch(H, { deletes: [] })).status === 400);
+
+    // 单条删除仍然可用（批量不影响原有路径）
+    const single = await fetch(`${dnsUrl}/r3`, { method: 'DELETE', headers: H });
+    check('单条删除仍然可用', single.status === 200 && (await listIds()).length === 0,
+      String(single.status));
+
+    // 审计：批量走 batch 端点，且**没有**为每条记录额外产生一条 DELETE 明细。
+    // 这里断言性质而不是次数：中间还有别的 batch 请求（未知 id、空操作），数死会跟着用例顺序一起漂。
+    const au = await (await fetch(`${base}/api/audit?q=dns_records&limit=50`, { headers: H })).json();
+    const paths = (au.entries || []).map((e) => `${e.method} ${e.path}`);
+    const batchPosts = paths.filter((p) => p === `POST /zones/${Z1}/dns_records/batch`);
+    check('批量删除走 batch 端点，且没有为每条记录各留一条审计',
+      batchPosts.length >= 1
+        && !paths.some((p) => /^DELETE .*\/dns_records\/r[12]$/.test(p)),
+      JSON.stringify(paths.slice(0, 6)));
+
+    // 写区域：batch 属于 dns 区域，未授权时 403
+    const mkEditor = async (areas) => {
+      const name = `dnse${Date.now().toString(36)}${areas.join('')}`;
+      await fetch(`${base}/api/users`, {
+        method: 'POST', headers: H,
+        body: JSON.stringify({ username: name, password: 'vw-pass-12345', role: 'editor', scope: { all: true, writeAreas: areas } }),
+      });
+      const first = await (await fetch(`${base}/api/login`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: name, password: 'vw-pass-12345' }),
+      })).json();
+      const h1 = { Authorization: `Bearer ${first.token}`, 'Content-Type': 'application/json' };
+      await fetch(`${base}/api/password`, {
+        method: 'POST', headers: h1,
+        body: JSON.stringify({ oldPassword: 'vw-pass-12345', newPassword: 'vw-pass-67890' }),
+      });
+      const again = await (await fetch(`${base}/api/login`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: name, password: 'vw-pass-67890' }),
+      })).json();
+      return { Authorization: `Bearer ${again.token}`, 'Content-Type': 'application/json' };
+    };
+
+    const edCache = await mkEditor(['cache']);
+    const denied = await batch(edCache, { deletes: [{ id: 'x1' }] });
+    const deniedBody = await denied.json();
+    check('批量删除属于 dns 区域：只有 cache 权限的 editor 被拒（403）',
+      denied.status === 403 && /dns/.test(deniedBody.error || ''), `${denied.status} ${deniedBody.error}`);
+
+    const edDns = await mkEditor(['dns']);
+    const allowed = await batch(edDns, { deletes: [{ id: 'x2' }] });
+    check('授予 dns 后同一 editor 可以批量删除', allowed.status === 200, String(allowed.status));
+  }
+
+
+  console.log('\n== 44. KV 键批量删除（CF 只有单条删除，并发与审计放在服务端） ==');
+  {
+    const stubPort = PORT + 280;
+    extraServers.push(spawn(process.execPath, [path.join(ROOT, 'scripts/cf-stub.mjs')], {
+      env: { ...process.env, STUB_PORT: String(stubPort) }, stdio: ['ignore', 'pipe', 'pipe'],
+    }));
+    for (let i = 0; i < 60; i++) {
+      try { await fetch(`http://127.0.0.1:${stubPort}/client/v4/zones`); break; } catch { /* not ready */ }
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-kvbatch-'));
+    const port = PORT + 281;
+    extraServers.push(startServer({
+      PORT: String(port), DATA_DIR: dir, WRITE_RATE_PER_MIN: '100000', CF_API_PORT: String(stubPort),
+    }));
+    const base = `http://127.0.0.1:${port}`;
+    for (let i = 0; i < 300; i++) {
+      try { if ((await fetch(`${base}/api/health`)).ok) break; } catch { /* not ready */ }
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    const lg = await (await fetch(`${base}/api/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'tester', password: 'str0ng-pass-9' }),
+    })).json();
+    const H = { Authorization: `Bearer ${lg.token}`, 'Content-Type': 'application/json' };
+    const accRes = await (await fetch(`${base}/api/accounts`, {
+      method: 'POST', headers: H,
+      body: JSON.stringify({ name: 'KV 批量', token: 'stub-token-abcdefghijklmnop' }),
+    })).json();
+    const accId = accRes.account.id;
+    const cfAcc = accRes.account.cfAccountId;
+    const keysUrl = `${base}/api/cf/${accId}/accounts/${cfAcc}/storage/kv/namespaces/ns-demo/keys`;
+    const listKeys = async () => {
+      const j = await (await fetch(keysUrl, { headers: H })).json();
+      return (j.result || []).map((k) => k.name).sort();
+    };
+    const delBatch = (headers, keys) => fetch(`${base}/api/kv/${accId}/ns-demo/delete-batch`, {
+      method: 'POST', headers, body: JSON.stringify({ keys }),
+    });
+
+    const seeded = await listKeys();
+    check('批量删除前桩里有 2 个键（greeting / config/theme）',
+      seeded.length === 2 && seeded.includes('greeting'), JSON.stringify(seeded));
+
+    const all = await delBatch(H, ['greeting', 'config/theme']);
+    const allBody = await all.json();
+    check('批量删除两个键：一次请求删完，全部成功',
+      all.status === 200 && allBody.deleted === 2 && allBody.failed.length === 0,
+      JSON.stringify(allBody));
+    check('删除后重新列键确实为空（不是只回 200）',
+      (await listKeys()).length === 0, JSON.stringify(await listKeys()));
+
+    // 部分失败：先写回一个键，再连同不存在的键一起删
+    await fetch(`${base}/api/kv/${accId}/ns-demo/import`, {
+      method: 'POST', headers: { ...H, 'Content-Type': 'application/x-ndjson' },
+      body: '{"key":"keep-me","value":"v"}\n',
+    });
+    const part = await delBatch(H, ['keep-me', 'never-existed']);
+    const partBody = await part.json();
+    check('部分失败逐条返回，成功的不被回滚',
+      part.status === 200 && partBody.deleted === 1 && partBody.failed.length === 1
+        && partBody.failed[0].key === 'never-existed', JSON.stringify(partBody));
+
+    check('空 keys 被拒绝（400）', (await delBatch(H, [])).status === 400);
+    check('超过单次上限被拒绝（400）',
+      (await delBatch(H, Array.from({ length: 201 }, (_, i) => `k${i}`))).status === 400);
+    check('空字节键名被拒绝（400）', (await delBatch(H, ['   '])).status === 400);
+
+    const au = await (await fetch(`${base}/api/audit?q=kv-delete&limit=50`, { headers: H })).json();
+    check('批量删除写进审计（一条请求一条记录）',
+      (au.entries || []).some((e) => e.action === 'kv-delete-batch'),
+      JSON.stringify((au.entries || []).map((e) => e.action).slice(0, 5)));
+
+    // 写区域：delete-batch 属于 kv，未授权 403
+    const mkEditor = async (areas) => {
+      const name = `kve${Date.now().toString(36)}${areas.join('')}`;
+      await fetch(`${base}/api/users`, {
+        method: 'POST', headers: H,
+        body: JSON.stringify({ username: name, password: 'vw-pass-12345', role: 'editor', scope: { all: true, writeAreas: areas } }),
+      });
+      const first = await (await fetch(`${base}/api/login`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: name, password: 'vw-pass-12345' }),
+      })).json();
+      const h1 = { Authorization: `Bearer ${first.token}`, 'Content-Type': 'application/json' };
+      await fetch(`${base}/api/password`, {
+        method: 'POST', headers: h1,
+        body: JSON.stringify({ oldPassword: 'vw-pass-12345', newPassword: 'vw-pass-67890' }),
+      });
+      const again = await (await fetch(`${base}/api/login`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: name, password: 'vw-pass-67890' }),
+      })).json();
+      return { Authorization: `Bearer ${again.token}`, 'Content-Type': 'application/json' };
+    };
+
+    const edDns = await mkEditor(['dns']);
+    const denied = await delBatch(edDns, ['x']);
+    const deniedBody = await denied.json();
+    check('批量删键属于 kv 区域：只有 dns 权限的 editor 被拒（403）',
+      denied.status === 403 && /kv/.test(deniedBody.error || ''), `${denied.status} ${deniedBody.error}`);
+
+    const edKv = await mkEditor(['kv']);
+    check('授予 kv 后同一 editor 可以批量删键',
+      (await delBatch(edKv, ['y'])).status === 200);
+  }
+
+
+  console.log('\n== 45. 规则编辑：缓存规则 PATCH / 页面规则 PUT（原地更新，不动顺序） ==');
+  {
+    const stubPort = PORT + 290;
+    extraServers.push(spawn(process.execPath, [path.join(ROOT, 'scripts/cf-stub.mjs')], {
+      env: { ...process.env, STUB_PORT: String(stubPort) }, stdio: ['ignore', 'pipe', 'pipe'],
+    }));
+    for (let i = 0; i < 60; i++) {
+      try { await fetch(`http://127.0.0.1:${stubPort}/client/v4/zones`); break; } catch { /* not ready */ }
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-ruleedit-'));
+    const port = PORT + 291;
+    extraServers.push(startServer({
+      PORT: String(port), DATA_DIR: dir, WRITE_RATE_PER_MIN: '100000', CF_API_PORT: String(stubPort),
+    }));
+    const base = `http://127.0.0.1:${port}`;
+    for (let i = 0; i < 300; i++) {
+      try { if ((await fetch(`${base}/api/health`)).ok) break; } catch { /* not ready */ }
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    const lg = await (await fetch(`${base}/api/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'tester', password: 'str0ng-pass-9' }),
+    })).json();
+    const H = { Authorization: `Bearer ${lg.token}`, 'Content-Type': 'application/json' };
+    const accRes = await (await fetch(`${base}/api/accounts`, {
+      method: 'POST', headers: H,
+      body: JSON.stringify({ name: '规则编辑', token: 'stub-token-abcdefghijklmnop' }),
+    })).json();
+    const accId = accRes.account.id;
+    const Z1 = 'c'.repeat(32);
+    const cfBase = `${base}/api/cf/${accId}/zones/${Z1}`;
+    const cacheRules = async () => {
+      const j = await (await fetch(`${cfBase}/rulesets/phases/http_request_cache_settings/entrypoint`,
+        { headers: H })).json();
+      return (j.result && j.result.rules) || [];
+    };
+    const pageRules = async () => {
+      const j = await (await fetch(`${cfBase}/pagerules?order=priority&direction=asc`, { headers: H })).json();
+      return j.result || [];
+    };
+
+    const before = await cacheRules();
+    check('编辑前缓存规则只有 1 条（cr1 / expression=true）',
+      before.length === 1 && before[0].id === 'cr1' && before[0].expression === 'true',
+      JSON.stringify(before).slice(0, 140));
+
+    const patched = await fetch(`${cfBase}/rulesets/rs-cache/rules/cr1`, {
+      method: 'PATCH', headers: H,
+      body: JSON.stringify({
+        action: 'set_cache_settings',
+        action_parameters: { cache: true, edge_ttl: { mode: 'override_origin', default: 7200 } },
+        expression: 'http.request.uri.path eq "/edited"',
+        description: '改过的描述',
+        enabled: true,
+      }),
+    });
+    check('缓存规则 PATCH 成功', patched.status === 200, String(patched.status));
+
+    const after = await cacheRules();
+    check('编辑是原地更新：id 不变、条数不变、字段真的变了',
+      after.length === 1 && after[0].id === 'cr1'
+        && after[0].expression === 'http.request.uri.path eq "/edited"'
+        && after[0].description === '改过的描述'
+        && after[0].action_parameters.edge_ttl.default === 7200,
+      JSON.stringify(after).slice(0, 200));
+
+    check('编辑不存在的缓存规则返回 404（不会凭空创建一条）',
+      (await fetch(`${cfBase}/rulesets/rs-cache/rules/nope`, {
+        method: 'PATCH', headers: H, body: JSON.stringify({ expression: 'x' }),
+      })).status === 404);
+
+    // ---- 页面规则：编辑必须保住 priority（删了重建会顶到最前面，这正是加编辑入口的原因）----
+    const prBefore = await pageRules();
+    const pr2 = prBefore.find((r) => r.id === 'pr2');
+    check('页面规则初始状态：pr2 优先级 2 且已停用',
+      !!pr2 && pr2.priority === 2 && pr2.status === 'disabled', JSON.stringify(pr2));
+
+    const put = await fetch(`${cfBase}/pagerules/pr2`, {
+      method: 'PUT', headers: H,
+      body: JSON.stringify({
+        targets: [{ target: 'url', constraint: { operator: 'matches', value: '*example.com/newer/*' } }],
+        actions: [{ id: 'forwarding_url', value: { url: 'https://example.com/v2/$1', status_code: 302 } }],
+        status: 'disabled',
+        priority: 2,
+      }),
+    });
+    check('页面规则 PUT 成功', put.status === 200, String(put.status));
+
+    const prAfter = await pageRules();
+    const pr2After = prAfter.find((r) => r.id === 'pr2');
+    check('页面规则编辑后：URL 变了、优先级仍是 2、启用状态没被顺手改掉',
+      !!pr2After && pr2After.priority === 2 && pr2After.status === 'disabled'
+        && pr2After.targets[0].constraint.value === '*example.com/newer/*'
+        && pr2After.actions[0].value.status_code === 302,
+      JSON.stringify(pr2After));
+    check('页面规则条数没变（编辑不是"删了再建"）', prAfter.length === prBefore.length,
+      `${prBefore.length} → ${prAfter.length}`);
+
+    check('编辑不存在的页面规则返回 404',
+      (await fetch(`${cfBase}/pagerules/nope`, {
+        method: 'PUT', headers: H, body: JSON.stringify({ targets: [] }),
+      })).status === 404);
+
+    const au = await (await fetch(`${base}/api/audit?q=rules&limit=60`, { headers: H })).json();
+    const paths = (au.entries || []).map((e) => `${e.method} ${e.path}`);
+    check('两处编辑都写进审计（PATCH 缓存规则 / PUT 页面规则）',
+      paths.some((p) => /^PATCH .*\/rulesets\/rs-cache\/rules\/cr1$/.test(p))
+        && paths.some((p) => /^PUT .*\/pagerules\/pr2$/.test(p)),
+      JSON.stringify(paths.slice(0, 6)));
+  }
+
+
+  console.log('\n== 46. 防火墙规则编辑（PATCH 单条，顺序与另一规则集都不受影响） ==');
+  {
+    const stubPort = PORT + 300;
+    extraServers.push(spawn(process.execPath, [path.join(ROOT, 'scripts/cf-stub.mjs')], {
+      env: { ...process.env, STUB_PORT: String(stubPort) }, stdio: ['ignore', 'pipe', 'pipe'],
+    }));
+    for (let i = 0; i < 60; i++) {
+      try { await fetch(`http://127.0.0.1:${stubPort}/client/v4/zones`); break; } catch { /* not ready */ }
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-fwedit-'));
+    const port = PORT + 301;
+    extraServers.push(startServer({
+      PORT: String(port), DATA_DIR: dir, WRITE_RATE_PER_MIN: '100000', CF_API_PORT: String(stubPort),
+    }));
+    const base = `http://127.0.0.1:${port}`;
+    for (let i = 0; i < 300; i++) {
+      try { if ((await fetch(`${base}/api/health`)).ok) break; } catch { /* not ready */ }
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    const lg = await (await fetch(`${base}/api/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'tester', password: 'str0ng-pass-9' }),
+    })).json();
+    const H = { Authorization: `Bearer ${lg.token}`, 'Content-Type': 'application/json' };
+    const accRes = await (await fetch(`${base}/api/accounts`, {
+      method: 'POST', headers: H,
+      body: JSON.stringify({ name: '防火墙编辑', token: 'stub-token-abcdefghijklmnop' }),
+    })).json();
+    const accId = accRes.account.id;
+    const Z1 = 'c'.repeat(32);
+    const cfBase = `${base}/api/cf/${accId}/zones/${Z1}`;
+    const fwRules = async () => {
+      const j = await (await fetch(`${cfBase}/rulesets/phases/http_request_firewall_custom/entrypoint`,
+        { headers: H })).json();
+      return (j.result && j.result.rules) || [];
+    };
+    const cacheRules = async () => {
+      const j = await (await fetch(`${cfBase}/rulesets/phases/http_request_cache_settings/entrypoint`,
+        { headers: H })).json();
+      return (j.result && j.result.rules) || [];
+    };
+
+    const before = await fwRules();
+    check('编辑前防火墙有 2 条规则且顺序为 fw1 / fw2',
+      before.length === 2 && before[0].id === 'fw1' && before[1].id === 'fw2',
+      JSON.stringify(before.map((r) => r.id)));
+
+    const patched = await fetch(`${cfBase}/rulesets/rs-fw/rules/fw1`, {
+      method: 'PATCH', headers: H,
+      body: JSON.stringify({
+        action: 'managed_challenge',
+        expression: 'ip.src eq 203.0.113.9',
+        description: '改过的防火墙规则',
+        enabled: true,
+      }),
+    });
+    check('防火墙规则 PATCH 成功', patched.status === 200, String(patched.status));
+
+    const after = await fwRules();
+    check('原地更新：id 与顺序不变、字段真的变了',
+      after.length === 2 && after[0].id === 'fw1' && after[1].id === 'fw2'
+        && after[0].expression === 'ip.src eq 203.0.113.9'
+        && after[0].action === 'managed_challenge'
+        && after[0].description === '改过的防火墙规则',
+      JSON.stringify(after).slice(0, 200));
+    check('同一规则集里的另一条规则没有被波及',
+      after[1].id === 'fw2' && after[1].description === '质询爬虫', JSON.stringify(after[1]));
+
+    // 跨规则集隔离：编辑防火墙规则绝不能改到缓存规则（两个规则集共用 zone，很容易串）
+    const cacheAfter = await cacheRules();
+    check('编辑防火墙规则不影响缓存规则集',
+      cacheAfter.length === 1 && cacheAfter[0].id === 'cr1' && cacheAfter[0].description === '静态资源长缓存',
+      JSON.stringify(cacheAfter).slice(0, 160));
+
+    check('编辑不存在的防火墙规则返回 404',
+      (await fetch(`${cfBase}/rulesets/rs-fw/rules/nope`, {
+        method: 'PATCH', headers: H, body: JSON.stringify({ expression: 'x' }),
+      })).status === 404);
+
+    const au = await (await fetch(`${base}/api/audit?q=rs-fw&limit=40`, { headers: H })).json();
+    check('防火墙规则编辑写进审计',
+      (au.entries || []).some((e) => /^PATCH .*\/rulesets\/rs-fw\/rules\/fw1$/.test(`${e.method} ${e.path}`)),
+      JSON.stringify((au.entries || []).map((e) => `${e.method} ${e.path}`).slice(0, 5)));
+  }
+
+}

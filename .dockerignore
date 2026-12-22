@@ -1,0 +1,13 @@
+node_modules
+data
+data/
+.git
+.gitignore
+*.md
+scripts
+.github
+# F9：.env 里有 ADMIN_PASSWORD / ENCRYPTION_KEY。当前 Dockerfile 是显式 COPY，
+# 这些文件进不了镜像；但任何人改成 `COPY . .` 就会把密钥直接打进层里——先把地雷排掉。
+.env
+.env.*
+*.bak

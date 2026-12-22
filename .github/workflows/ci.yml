@@ -1,0 +1,41 @@
+name: ci
+
+# 这个仓库的检查有五种：语法检查、接口断言、部署面（Dockerfile/compose/README/代码一致性）、
+# 镜像布局（按 Dockerfile 的 COPY 复制后真的跑起来）、UI（无头浏览器）。
+# 它们过去全靠"我记得跑"，而一次偷懒就会让防线失效——所以固化在这里。
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  api-and-deploy:
+    name: 接口断言 / 部署面 / 镜像布局
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      # 零依赖：没有 npm install 步骤，构建不依赖 registry
+      - name: 语法检查
+        run: npm run check
+      - name: 接口与安全断言（含桩服务）
+        run: npm test
+      - name: 部署面自检（Dockerfile / compose / README / 代码）
+        run: npm run deploy:check
+      - name: 镜像布局验收（按 Dockerfile 的 COPY 复现并启动）
+        run: npm run image:check
+
+  ui:
+    name: 界面检查（无头 Edge）
+    # 无头浏览器需要真实内核：windows runner 自带 Edge，路径与本地默认值一致
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: 起桩与实例并跑 UI 检查
+        run: npm run ui:ci

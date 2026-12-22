@@ -1,0 +1,370 @@
+// scripts/smoke/sections/m12-editor-pages.mjs — 细粒度写权限 editor、Pages 项目
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import crypto from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
+import { S } from '../harness.mjs';
+
+export async function run() {
+  const {
+    BASE, DATA, ENV, ROOT, PORT, STUB_PORT, S3_PORT, WEBHOOK_PORT, ACCOUNT_ID, PNG,
+    check, startServer, waitReady, settlePassword,
+    stub, s3Stub, hookServer, seen, s3Seen, s3Store, mpuStore, hookSeen, extraServers,
+    require, DNSTools, s3mod, cryptoMod, server,
+    R2A, Z1, ZID, accId, actions, addBody, audit, authH, before, bin, certEval, certRule, content, created, exText, exitCode, health, hook, hookUrl, list, me, missing, mkRule, pkg, rs, storeMod, zones,
+  } = S;
+
+  console.log('\n== 41. 细粒度写权限：editor 按区域授权 ==');
+  {
+    const stubPort = PORT + 250;
+    extraServers.push(spawn(process.execPath, [path.join(ROOT, 'scripts/cf-stub.mjs')], {
+      env: { ...process.env, STUB_PORT: String(stubPort) }, stdio: ['ignore', 'pipe', 'pipe'],
+    }));
+    for (let i = 0; i < 60; i++) {
+      try { await fetch(`http://127.0.0.1:${stubPort}/client/v4/zones`); break; } catch { /* not ready */ }
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-editor-'));
+    const port = PORT + 251;
+    extraServers.push(startServer({
+      PORT: String(port), DATA_DIR: dir, WRITE_RATE_PER_MIN: '100000', CF_API_PORT: String(stubPort),
+    }));
+    const base = `http://127.0.0.1:${port}`;
+    for (let i = 0; i < 300; i++) {
+      try { if ((await fetch(`${base}/api/health`)).ok) break; } catch { /* not ready */ }
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    const login = async (u, pw) => (await (await fetch(`${base}/api/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: u, password: pw }),
+    })).json());
+    const lg = await login('tester', 'str0ng-pass-9');
+    const H = { Authorization: `Bearer ${lg.token}`, 'Content-Type': 'application/json' };
+    const accRes = await (await fetch(`${base}/api/accounts`, {
+      method: 'POST', headers: H,
+      body: JSON.stringify({ name: '权限测试', token: 'stub-token-abcdefghijklmnop' }),
+    })).json();
+    const accId = accRes.account.id;
+    const cfAcc = accRes.account.cfAccountId;
+    const Z1 = 'c'.repeat(32);
+
+    const mkUser = async (name, role, writeAreas) => {
+      await fetch(`${base}/api/users`, {
+        method: 'POST', headers: H,
+        body: JSON.stringify({
+          username: name, password: 'vw-pass-12345', role,
+          scope: { all: true, writeAreas },
+        }),
+      });
+      // 新用户首次登录必须改密：先改掉，再用新密码登录
+      const first = await login(name, 'vw-pass-12345');
+      const h1 = { Authorization: `Bearer ${first.token}`, 'Content-Type': 'application/json' };
+      await fetch(`${base}/api/password`, {
+        method: 'POST', headers: h1,
+        body: JSON.stringify({ oldPassword: 'vw-pass-12345', newPassword: 'vw-pass-67890' }),
+      });
+      const again = await login(name, 'vw-pass-67890');
+      return { Authorization: `Bearer ${again.token}`, 'Content-Type': 'application/json' };
+    };
+
+    const ed = await mkUser(`ed${Date.now().toString(36)}`, 'editor', ['dns']);
+
+    // 读：随便读
+    check('editor 可以读（列表不受影响）',
+      (await fetch(`${base}/api/cf/${accId}/zones`, { headers: ed })).status === 200);
+
+    // DNS 写：允许
+    const dnsWrite = await fetch(`${base}/api/cf/${accId}/zones/${Z1}/dns_records`, {
+      method: 'POST', headers: ed,
+      body: JSON.stringify({ type: 'A', name: 'ed.example.com', content: '203.0.113.9', ttl: 1 }),
+    });
+    check('editor（授权 dns）可以改 DNS 记录', dnsWrite.status === 200, String(dnsWrite.status));
+
+    // 缓存写：未授权 → 403
+    const purge = await fetch(`${base}/api/cf/${accId}/zones/${Z1}/purge_cache`, {
+      method: 'POST', headers: ed, body: JSON.stringify({ purge_everything: true }),
+    });
+    const purgeBody = await purge.json();
+    check('未授权的区域（cache）被拒绝，且说明只允许哪些区域',
+      purge.status === 403 && /只被允许修改 dns/.test(purgeBody.error || ''),
+      `${purge.status} ${purgeBody.error}`);
+
+    // 全局资源：一律拒绝
+    check('editor 不能建用户',
+      (await fetch(`${base}/api/users`, {
+        method: 'POST', headers: ed,
+        body: JSON.stringify({ username: 'nope', password: 'vw-pass-12345', role: 'viewer' }),
+      })).status === 403);
+    check('editor 不能改告警规则',
+      (await fetch(`${base}/api/alerts`, {
+        method: 'POST', headers: ed,
+        body: JSON.stringify({ name: 'x', type: 'cert_expiry', threshold: 3, webhookUrl: 'https://example.com/h' }),
+      })).status === 403);
+
+    // 未登记写端点 → 明确拒绝（fail-closed）
+    const r2creds = await fetch(`${base}/api/r2/${accId}/creds`, {
+      method: 'PUT', headers: ed,
+      body: JSON.stringify({ accessKeyId: 'AKIA1234567890ABCD', secretAccessKey: 'secret-1234567890' }),
+    });
+    const r2Body = await r2creds.json();
+    check('未登记区域的写端点默认拒绝（fail-closed，不因"忘了登记"而放行）',
+      r2creds.status === 403 && /不属于任何已授权区域/.test(r2Body.error || ''),
+      `${r2creds.status} ${r2Body.error}`);
+
+    // 管理员把区域改成 dns + cache 后，同一请求就通过了
+    const users = await (await fetch(`${base}/api/users`, { headers: H })).json();
+    const edUser = users.users.find((u) => u.role === 'editor');
+    check('用户列表能看出 editor 的写区域', !!edUser && Array.isArray(edUser.scope.writeAreas),
+      JSON.stringify(edUser && edUser.scope.writeAreas));
+    await fetch(`${base}/api/users/${edUser.id}`, {
+      method: 'PUT', headers: H, body: JSON.stringify({ writeAreas: ['dns', 'cache'] }),
+    });
+    const purge2 = await fetch(`${base}/api/cf/${accId}/zones/${Z1}/purge_cache`, {
+      method: 'POST', headers: ed, body: JSON.stringify({ purge_everything: true }),
+    });
+    check('管理员放开 cache 后，editor 的缓存清除立刻可用（权限每次请求现读）',
+      purge2.status === 200, String(purge2.status));
+
+    // viewer 仍是完全只读
+    const vw = await mkUser(`vw${Date.now().toString(36)}`, 'viewer', []);
+    const vwWrite = await fetch(`${base}/api/cf/${accId}/zones/${Z1}/dns_records`, {
+      method: 'POST', headers: vw,
+      body: JSON.stringify({ type: 'A', name: 'v.example.com', content: '203.0.113.10', ttl: 1 }),
+    });
+    const vwBody = await vwWrite.json();
+    check('viewer 依旧完全只读（提示与 editor 区分开）',
+      vwWrite.status === 403 && /只读角色/.test(vwBody.error || ''), `${vwWrite.status} ${vwBody.error}`);
+
+    // 空区域 = 一个都不能写（不是"全部"）
+    await fetch(`${base}/api/users/${edUser.id}`, {
+      method: 'PUT', headers: H, body: JSON.stringify({ writeAreas: [] }),
+    });
+    const none = await fetch(`${base}/api/cf/${accId}/zones/${Z1}/dns_records`, {
+      method: 'POST', headers: ed,
+      body: JSON.stringify({ type: 'A', name: 'n.example.com', content: '203.0.113.11', ttl: 1 }),
+    });
+    check('写区域为空表示"一个都不能写"，不会被当成"全部放开"',
+      none.status === 403, String(none.status));
+
+    // ---- 界面置灰的前提：写区域必须能从 /me 读到（否则前端只能猜，又会退化成"点了才 403"）----
+    await fetch(`${base}/api/users/${edUser.id}`, {
+      method: 'PUT', headers: H, body: JSON.stringify({ writeAreas: ['dns', 'workers'] }),
+    });
+    const meEd = await (await fetch(`${base}/api/me`, { headers: ed })).json();
+    check('/me 下发 editor 的写区域（界面据此置灰）',
+      meEd.role === 'editor' && Array.isArray(meEd.writeAreas)
+        && meEd.writeAreas.includes('dns') && meEd.writeAreas.includes('workers')
+        && !meEd.writeAreas.includes('cache'), JSON.stringify(meEd));
+
+    // 域名级 Worker 路由（/zones/:id/workers/routes）属于 workers 区域：
+    // 它不归 accounts 前缀那条规则管，曾经被漏成"未登记端点"→ 只给 Workers 权限的 editor 连路由都改不了
+    const routePath = `${base}/api/cf/${accId}/zones/${Z1}/workers/routes`;
+    const routeAdd = await fetch(routePath, {
+      method: 'POST', headers: ed,
+      body: JSON.stringify({ pattern: 'ed.example.com/*', script: 'demo-worker' }),
+    });
+    check('域名级 Worker 路由归入 workers 区域（有 workers 权限就能添加）',
+      routeAdd.status === 200, String(routeAdd.status));
+    const routeList = await (await fetch(routePath, { headers: ed })).json();
+    check('新增的 Worker 路由能被读回（桩是状态化的，不是只回 200）',
+      (routeList.result || []).some((r) => r.pattern === 'ed.example.com/*'),
+      JSON.stringify(routeList.result));
+
+    // 去掉 workers 后同一请求被拒：证明是"按区域判定"，不是"editor 一律放行"
+    await fetch(`${base}/api/users/${edUser.id}`, {
+      method: 'PUT', headers: H, body: JSON.stringify({ writeAreas: ['dns'] }),
+    });
+    const routeDenied = await fetch(routePath, {
+      method: 'POST', headers: ed,
+      body: JSON.stringify({ pattern: 'ed2.example.com/*', script: 'demo-worker' }),
+    });
+    const routeDeniedBody = await routeDenied.json();
+    check('去掉 workers 后同一条路由写入被拒，且指明属于哪个区域',
+      routeDenied.status === 403 && /workers/.test(routeDeniedBody.error || ''),
+      `${routeDenied.status} ${routeDeniedBody.error}`);
+
+    // 管理员永远全放行：/me 也要能看出"不受写区域限制"
+    const meAdmin = await (await fetch(`${base}/api/me`, { headers: H })).json();
+    check('/me 对管理员同样回写区域（前端据此判断"不用置灰"）',
+      meAdmin.role === 'admin' && Array.isArray(meAdmin.writeAreas) && meAdmin.writeAreas.length === 3,
+      JSON.stringify(meAdmin.writeAreas));
+
+    // ---- 写区域扩到六块：KV / R2 / D1 也按区域授权 ----
+    const setAreas = (areas) => fetch(`${base}/api/users/${edUser.id}`, {
+      method: 'PUT', headers: H, body: JSON.stringify({ writeAreas: areas }),
+    });
+    const kvImport = () => fetch(`${base}/api/kv/${accId}/ns-demo/import`, {
+      method: 'POST', headers: { ...ed, 'Content-Type': 'application/x-ndjson' },
+      body: '{"key":"ed-key","value":"ed-value"}\n',
+    });
+    const r2Lifecycle = () => fetch(`${base}/api/r2/${accId}/lifecycle?bucket=demo-bucket`, {
+      method: 'PUT', headers: ed,
+      body: JSON.stringify({ rules: [{ id: 'ed-rule', enabled: true, conditions: { prefix: 'tmp/' }, deleteObjectsTransition: { condition: { type: 'Age', maxAge: 86400 } } }] }),
+    });
+    const d1Create = () => fetch(`${base}/api/cf/${accId}/accounts/${cfAcc}/d1/database`, {
+      method: 'POST', headers: ed, body: JSON.stringify({ name: 'ed-db' }),
+    });
+
+    await setAreas(['kv']);
+    const kvOk = await kvImport();
+    check('KV 导入在授予 kv 区域后可用', kvOk.status === 200, String(kvOk.status));
+    await setAreas(['dns']);
+    const kvDenied = await kvImport();
+    const kvDeniedBody = await kvDenied.json();
+    check('未授予 kv 时同一导入被拒（区域是新加的，默认仍然不给）',
+      kvDenied.status === 403 && /kv/.test(kvDeniedBody.error || ''), `${kvDenied.status} ${kvDeniedBody.error}`);
+
+    await setAreas(['r2']);
+    const lcOk = await r2Lifecycle();
+    check('R2 桶配置（生命周期）在授予 r2 区域后可用', lcOk.status === 200, String(lcOk.status));
+    // 关键边界：r2 区域**不包含** S3 凭据——那把密钥把数据指向哪里，属于账户级信任
+    const credsStill = await fetch(`${base}/api/r2/${accId}/creds`, {
+      method: 'PUT', headers: ed,
+      body: JSON.stringify({ accessKeyId: 'AKIA1234567890ABCD', secretAccessKey: 'secret-1234567890' }),
+    });
+    const credsStillBody = await credsStill.json();
+    check('r2 区域不含 S3 凭据（即便给了 r2 也改不了凭据）',
+      credsStill.status === 403 && /不属于任何已授权区域/.test(credsStillBody.error || ''),
+      `${credsStill.status} ${credsStillBody.error}`);
+
+    await setAreas(['d1']);
+    const d1Ok = await d1Create();
+    const d1OkBody = await d1Ok.json();
+    check('D1 建库在授予 d1 区域后可用（桩会回显库名）',
+      d1Ok.status === 200 && d1OkBody.result && d1OkBody.result.name === 'ed-db',
+      `${d1Ok.status} ${JSON.stringify(d1OkBody.result)}`);
+    await setAreas(['dns']);
+    const d1Denied = await d1Create();
+    check('未授予 d1 时建库被拒', d1Denied.status === 403, String(d1Denied.status));
+
+    // 默认区域没被"顺手放大"：新建 editor 仍然只拿到最初的三块
+    const defEditor = await mkUser(`ed2${Date.now().toString(36)}`, 'editor', undefined);
+    const defMe = await (await fetch(`${base}/api/me`, { headers: defEditor })).json();
+    check('新建 editor 的默认写区域仍是 dns/cache/workers（升级不自动加权限）',
+      Array.isArray(defMe.writeAreas) && defMe.writeAreas.length === 3
+        && ['dns', 'cache', 'workers'].every((a) => defMe.writeAreas.includes(a)),
+      JSON.stringify(defMe.writeAreas));
+
+    // pages 是第七块区域：给了才能建项目，不给一律 403
+    const pgCreate = () => fetch(`${base}/api/cf/${accId}/accounts/${cfAcc}/pages/projects`, {
+      method: 'POST', headers: ed, body: JSON.stringify({ name: 'ed-site', production_branch: 'main' }),
+    });
+    await setAreas(['pages']);
+    const pgOk = await pgCreate();
+    check('Pages 建项目在授予 pages 区域后可用', pgOk.status === 200, String(pgOk.status));
+    await setAreas(['dns']);
+    const pgDenied = await pgCreate();
+    const pgDeniedBody = await pgDenied.json();
+    check('未授予 pages 时建项目被拒，且指明属于哪个区域',
+      pgDenied.status === 403 && /pages/.test(pgDeniedBody.error || ''),
+      `${pgDenied.status} ${pgDeniedBody.error}`);
+  }
+
+
+  console.log('\n== 42. Pages 项目：创建 / 触发部署 / 删除 ==');
+  {
+    // 与 30 段同样的理由：这里要的是"增删能反映到后续查询上"的状态化桩
+    const stubPort = PORT + 260;
+    extraServers.push(spawn(process.execPath, [path.join(ROOT, 'scripts/cf-stub.mjs')], {
+      env: { ...process.env, STUB_PORT: String(stubPort) }, stdio: ['ignore', 'pipe', 'pipe'],
+    }));
+    for (let i = 0; i < 60; i++) {
+      try { await fetch(`http://127.0.0.1:${stubPort}/client/v4/zones`); break; } catch { /* not ready */ }
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-pages-'));
+    const port = PORT + 261;
+    extraServers.push(startServer({
+      PORT: String(port), DATA_DIR: dir, WRITE_RATE_PER_MIN: '100000', CF_API_PORT: String(stubPort),
+    }));
+    const base = `http://127.0.0.1:${port}`;
+    for (let i = 0; i < 300; i++) {
+      try { if ((await fetch(`${base}/api/health`)).ok) break; } catch { /* not ready */ }
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    const lg = await (await fetch(`${base}/api/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'tester', password: 'str0ng-pass-9' }),
+    })).json();
+    const H = { Authorization: `Bearer ${lg.token}`, 'Content-Type': 'application/json' };
+    const accRes = await (await fetch(`${base}/api/accounts`, {
+      method: 'POST', headers: H,
+      body: JSON.stringify({ name: 'Pages 测试', token: 'stub-token-abcdefghijklmnop' }),
+    })).json();
+    const accId = accRes.account.id;
+    const cfAcc = accRes.account.cfAccountId;
+
+    const projectsUrl = `${base}/api/cf/${accId}/accounts/${cfAcc}/pages/projects`;
+    const listNames = async () => {
+      const j = await (await fetch(projectsUrl, { headers: H })).json();
+      return (j.result || []).map((p) => p.name);
+    };
+    const depsOf = async (name) => {
+      const j = await (await fetch(`${projectsUrl}/${encodeURIComponent(name)}/deployments`, { headers: H })).json();
+      return j.result || [];
+    };
+
+    const before = await listNames();
+    check('创建前列表只有桩里的 1 个项目', before.length === 1 && before[0] === 'demo-site', JSON.stringify(before));
+
+    const created = await fetch(projectsUrl, {
+      method: 'POST', headers: H,
+      body: JSON.stringify({ name: 'fresh-site', production_branch: 'main' }),
+    });
+    const createdBody = await created.json();
+    check('创建项目成功并返回新项目', created.status === 200
+      && createdBody.result && createdBody.result.name === 'fresh-site', JSON.stringify(createdBody).slice(0, 120));
+
+    const afterCreate = await listNames();
+    check('新项目立刻出现在列表里', afterCreate.length === 2 && afterCreate.includes('fresh-site'),
+      JSON.stringify(afterCreate));
+
+    const dup = await fetch(projectsUrl, {
+      method: 'POST', headers: H, body: JSON.stringify({ name: 'fresh-site', production_branch: 'main' }),
+    });
+    check('重复创建被上游拒绝（409），错误透传到前端', dup.status === 409, String(dup.status));
+
+    const badName = await fetch(projectsUrl, {
+      method: 'POST', headers: H, body: JSON.stringify({ name: 'Bad_Name', production_branch: 'main' }),
+    });
+    check('非法项目名被拒（400）', badName.status === 400, String(badName.status));
+
+    // 触发部署：生产分支 → production，其它分支 → preview
+    const depProd = await (await fetch(`${projectsUrl}/fresh-site/deployments`, {
+      method: 'POST', headers: H, body: JSON.stringify({ branch: 'main' }),
+    })).json();
+    check('按生产分支触发部署，环境判定为 production',
+      !!depProd.result && depProd.result.environment === 'production', JSON.stringify(depProd).slice(0, 120));
+
+    const depPrev = await (await fetch(`${projectsUrl}/fresh-site/deployments`, {
+      method: 'POST', headers: H, body: JSON.stringify({ branch: 'dev' }),
+    })).json();
+    check('按其它分支触发部署，环境判定为 preview',
+      !!depPrev.result && depPrev.result.environment === 'preview', JSON.stringify(depPrev).slice(0, 120));
+
+    const deps = await depsOf('fresh-site');
+    check('部署历史读得回这两次部署（桩是状态化的，不是只回 200）',
+      deps.length === 2 && deps[0].id === depPrev.result.id && deps[1].id === depProd.result.id,
+      JSON.stringify(deps.map((d) => d.id)));
+
+    // 删除
+    const del = await fetch(`${projectsUrl}/fresh-site`, { method: 'DELETE', headers: H });
+    check('删除项目成功', del.status === 200, String(del.status));
+    const afterDelete = await listNames();
+    check('删除后列表回到 1 个，且目标已消失',
+      afterDelete.length === 1 && !afterDelete.includes('fresh-site'), JSON.stringify(afterDelete));
+    const depsGone = await fetch(`${projectsUrl}/fresh-site/deployments`, { headers: H });
+    check('项目删除后其部署历史也读不到（404）', depsGone.status === 404, String(depsGone.status));
+
+    // 审计：创建与删除都要留痕
+    const au = await (await fetch(`${base}/api/audit?q=pages&limit=50`, { headers: H })).json();
+    const paths = (au.entries || []).map((e) => `${e.method} ${e.path}`);
+    check('Pages 的创建与删除都写进了审计',
+      paths.some((p) => /^POST .*\/pages\/projects$/.test(p))
+        && paths.some((p) => /^DELETE .*\/pages\/projects\/fresh-site$/.test(p)),
+      JSON.stringify(paths.slice(0, 6)));
+  }
+
+}

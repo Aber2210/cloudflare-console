@@ -1,0 +1,24 @@
+{
+  "name": "cloudflare-console",
+  "version": "5.33.0",
+  "description": "自托管 · 全功能 Cloudflare 管理客户端（多用户 / 多账户 / 域名级授权含通配 / DNS / Workers / KV / R2 对象 / D1 / Pages / 缓存与页面规则 / SSL / 防火墙 / 批量操作 / 审计检索 / 告警推送与历史 / 加密备份与恢复 / 定时自动备份到 S3 · 口令可外部注入 / 健康与就绪检查 / 进程级异常分级 / 日志轮转 / 通用 API 透传）",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "test": "node scripts/smoke.mjs",
+    "check": "node scripts/check-syntax.mjs",
+    "deploy:check": "node scripts/deploy-check.mjs",
+    "image:check": "node scripts/image-check.mjs",
+    "ui:ci": "node scripts/ui-ci.mjs",
+    "ci": "npm run check && npm test && npm run deploy:check && npm run image:check && npm run ui:ci",
+    "stub": "node scripts/cf-stub.mjs",
+    "stub:s3": "node scripts/s3-stub.mjs",
+    "ui": "node scripts/ui-check.mjs",
+    "live:check": "node scripts/live-check.mjs",
+    "live:check:dry": "node scripts/live-check.mjs --dry"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT"
+}
