@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import totpMod from '../server/totp.js';
 
 const EDGE = process.env.EDGE_PATH
   || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'; // CI 里可用 EDGE_PATH 指到别处
@@ -3047,6 +3048,171 @@ try {
     else console.log('只读账户仍可修改自己的密码: 正常');
 
     await evaluate(`location.hash = '#/settings'`);
+
+    // ===== 两步验证（TOTP）：设置页启用 → 登出 → 登录页二次验证 → 设置页禁用 =====
+    {
+      // 只读测试用户仍是初始密码（改密前服务端拦截自助 2FA 与其它写操作），
+      // 这里切回已改密的管理员做自助 2FA 端到端（两步验证与角色无关）。
+      await evaluate(`(async () => {
+        const t = localStorage.getItem('cf_token');
+        if (t) await fetch('/api/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + t } });
+        localStorage.clear();
+        return true;
+      })()`);
+      await gotoLogin('登录页（2FA 管理员）');
+      await evaluate(`(() => {
+        const f = document.getElementById('login-form');
+        f.username.value = ${JSON.stringify(USER)};
+        f.password.value = ${JSON.stringify(PASS)};
+        f.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+        return true;
+      })()`);
+      let adminBack = false;
+      for (let i = 0; i < 48; i++) {
+        await sleep(250);
+        adminBack = await evaluate(`!!document.querySelector('.sidebar') && !document.getElementById('login-form')`);
+        if (adminBack) break;
+      }
+      if (!adminBack) {
+        const le = await evaluate(`(document.getElementById('login-err') || {}).textContent || ''`);
+        errors.push(`2FA 测试前切回管理员登录失败（${String(le).slice(0, 120)}）`);
+      } else {
+        await evaluate(`location.hash = '#/settings'`);
+      }
+
+      let totpUi = null;
+      for (let i = 0; i < 32; i++) {
+        await sleep(250);
+        totpUi = await evaluate(`(() => {
+          const b = document.getElementById('totp-start-btn');
+          if (!b) return null;
+          return { badge: (document.getElementById('totp-badge') || {}).textContent || '', offHidden: document.getElementById('totp-off-box').hidden };
+        })()`);
+        if (totpUi && totpUi.badge === '未启用') break;
+      }
+      if (!totpUi || totpUi.badge !== '未启用') {
+        errors.push(`2FA 卡片初始状态不对（${JSON.stringify(totpUi)}）`);
+      } else {
+        const setup = await evaluate(`(async () => {
+          document.getElementById('totp-start-btn').click();
+          for (let i = 0; i < 40; i++) {
+            await new Promise((r) => setTimeout(r, 150));
+            const box = document.getElementById('totp-setup-box');
+            const sec = (document.getElementById('totp-secret') || {}).textContent || '';
+            if (box && !box.hidden && sec) return { secret: sec, uri: (document.getElementById('totp-uri') || {}).textContent || '' };
+          }
+          return { err: 'setup-not-shown', msg: (document.getElementById('totp-msg') || {}).textContent || '' };
+        })()`);
+        if (setup.err) errors.push(`2FA 启用引导未显示（${setup.err} ${setup.msg || ''}）`);
+        else if (!/^[A-Z2-7]{32}$/.test(setup.secret) || !setup.uri.startsWith('otpauth://totp/')) {
+          errors.push(`2FA 密钥/otpauth URI 格式不对（${JSON.stringify(setup).slice(0, 120)}）`);
+        } else {
+          const setupCode = totpMod.codeAt(setup.secret, Date.now()) || '';
+          const enabled = await evaluate(`(async () => {
+            document.getElementById('totp-confirm-code').value = ${JSON.stringify(setupCode)};
+            document.getElementById('totp-enable-btn').click();
+            for (let i = 0; i < 50; i++) {
+              await new Promise((r) => setTimeout(r, 150));
+              const box = document.getElementById('totp-recovery-box');
+              const txt = (document.getElementById('totp-recovery-codes') || {}).textContent || '';
+              if (box && !box.hidden && txt.trim()) {
+                const codes = txt.trim().split(/\\s+/);
+                document.getElementById('totp-recovery-ok').click();
+                return { codes: codes.length, sample: codes[0] || '', onShown: !document.getElementById('totp-on-box').hidden, badge: (document.getElementById('totp-badge') || {}).textContent || '' };
+              }
+            }
+            return { err: 'no-recovery-box', msg: (document.getElementById('totp-msg') || {}).textContent || '' };
+          })()`);
+          if (enabled.err) errors.push(`2FA 启用失败（${enabled.err} ${enabled.msg || ''}）`);
+          else if (enabled.codes !== 8 || !/^[A-Z2-9]{4}(-[A-Z2-9]{4}){2}$/.test(enabled.sample) || !enabled.onShown || enabled.badge !== '已启用') {
+            errors.push(`2FA 启用后界面状态不对（${JSON.stringify(enabled)}）`);
+          } else {
+            await evaluate(`(async () => {
+              const t = localStorage.getItem('cf_token');
+              await fetch('/api/logout', { method: 'POST', headers: { Authorization: 'Bearer ' + t } });
+              localStorage.clear();
+              return true;
+            })()`);
+            await gotoLogin('登录页（两步验证）');
+            await evaluate(`(() => {
+              const f = document.getElementById('login-form');
+              f.username.value = ${JSON.stringify(USER)};
+              f.password.value = ${JSON.stringify(PASS)};
+              f.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+              return true;
+            })()`);
+            let totpPrompt = false;
+            for (let i = 0; i < 40; i++) {
+              await sleep(250);
+              totpPrompt = await evaluate(`(() => {
+                const w = document.getElementById('login-totp-wrap');
+                const inp = document.getElementById('login-totp');
+                return !!w && getComputedStyle(w).display !== 'none' && !!inp;
+              })()`);
+              if (totpPrompt) break;
+            }
+            if (!totpPrompt) errors.push('登录页提交密码后没有出现两步验证码输入');
+            else {
+              const loginCode = totpMod.codeAt(setup.secret, Date.now() + 30000) || '';
+              await evaluate(`(() => {
+                document.getElementById('login-totp').value = ${JSON.stringify(loginCode)};
+                const f = document.getElementById('login-form');
+                f.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+                return true;
+              })()`);
+              let loggedIn = false;
+              for (let i = 0; i < 48; i++) {
+                await sleep(250);
+                loggedIn = await evaluate(`!!document.querySelector('.sidebar') && !document.getElementById('login-form')`);
+                if (loggedIn) break;
+              }
+              if (!loggedIn) {
+                const le = await evaluate(`(document.getElementById('login-err') || {}).textContent || ''`);
+                errors.push(`2FA 登录未成功（${le.slice(0, 120)}）`);
+              } else {
+                await evaluate(`location.hash = '#/settings'`);
+                let disReady = false;
+                for (let i = 0; i < 32; i++) {
+                  await sleep(250);
+                  disReady = await evaluate(`(() => {
+                    const b = document.getElementById('totp-disable-btn');
+                    return !!b && !document.getElementById('totp-on-box').hidden && (document.getElementById('totp-badge') || {}).textContent === '已启用';
+                  })()`);
+                  if (disReady) break;
+                }
+                if (!disReady) errors.push('2FA 登录后设置页未显示已启用状态');
+                else {
+                  const dis = await evaluate(`(async () => {
+                    document.getElementById('totp-disable-pw').value = ${JSON.stringify(PASS)};
+                    document.getElementById('totp-disable-code').value = ${JSON.stringify(enabled.sample)};
+                    document.getElementById('totp-disable-btn').click();
+                    for (let i = 0; i < 40; i++) {
+                      await new Promise((r) => setTimeout(r, 100));
+                      const ok = document.querySelector('[data-modal-ok]');
+                      if (ok) { ok.click(); break; }
+                    }
+                    for (let i = 0; i < 60; i++) {
+                      await new Promise((r) => setTimeout(r, 150));
+                      const off = document.getElementById('totp-off-box');
+                      const badge = (document.getElementById('totp-badge') || {}).textContent || '';
+                      if (off && !off.hidden && badge === '未启用') {
+                        const t = localStorage.getItem('cf_token');
+                        const me = await (await fetch('/api/me', { headers: { Authorization: 'Bearer ' + t } })).json();
+                        return { disabled: true, meEnabled: !!me.totpEnabled };
+                      }
+                    }
+                    return { err: 'disable-not-applied', msg: (document.getElementById('totp-msg') || {}).textContent || '' };
+                  })()`);
+                  if (dis.err) errors.push(`2FA 禁用流程失败（${dis.err} ${dis.msg || ''}）`);
+                  else if (dis.meEnabled) errors.push('2FA 禁用后服务端 /me 仍显示已启用');
+                  else console.log('2FA 管理: 启用/登录二次验证/禁用: 正常');
+                }
+              }
+            }
+          }
+        }
+      }
+    }
   }
 
   console.log('\n运行时错误:', errors.length ? errors : '无');

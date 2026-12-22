@@ -2,6 +2,7 @@
 'use strict';
 const publicRoutes = require('./public');
 const session = require('./session');
+const twofactor = require('./twofactor');
 const users = require('./users');
 const accounts = require('./accounts');
 const auditKv = require('./audit-kv');
@@ -12,6 +13,7 @@ const proxy = require('./proxy');
 
 const PROTECTED_ROUTES = [
   { handle: session.handle },
+  { handle: twofactor.handle },
   { handle: users.handle },
   { handle: accounts.handle },
   { handle: auditKv.handle },

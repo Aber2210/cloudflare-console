@@ -3,7 +3,7 @@
  */
 'use strict';
 import {
-  api, askScope, askText, askZones, auditLabel, auditSummary, confirmDanger, emptyState, errorBox, esc, fmtTime, loadingState, openDialog, state, toast,
+  api, askScope, askText, askZones, auditLabel, auditSummary, confirmDanger, emptyState, errorBox, esc, fmtTime, loadingState, openDialog, rerender, state, toast,
 } from '../core.js';
 import { AREA_OPTIONS } from '../write-guard.js';
 
@@ -106,6 +106,7 @@ function userRowHtml(u) {
     <td class="mono dim">${fmtTime(u.lastLoginAt)}</td>
     <td class="col-actions wrap">
       <button class="btn small" data-u-pw="${esc(u.id)}" data-u-name="${esc(u.username)}">重置密码</button>
+      ${u.totpEnabled ? `<button class="btn small danger" data-u-reset2fa="${esc(u.id)}" data-u-name="${esc(u.username)}" ${u.disabled ? 'disabled' : ''} title="清除该用户的两步验证（丢失验证器/恢复码时的救援入口）">重置两步验证</button>` : ''}
       <button class="btn small" data-u-scope="${esc(u.id)}" ${u.role === 'admin' ? 'disabled title="管理员始终拥有全部凭据"' : ''}>凭据范围</button>
       <button class="btn small" data-u-zone="${esc(u.id)}" ${u.role === 'admin' ? 'disabled title="管理员始终拥有全部域名"' : ''}>域名范围</button>
       <select class="role-select" data-u-role="${esc(u.id)}" data-u-cur="${esc(u.role)}"
@@ -245,6 +246,21 @@ function bindUserRowActions(usersBox, list, { loadUsers, audit }) {
         method: 'PUT', body: JSON.stringify({ disabled: disable }),
       });
       toast(disable ? '用户已禁用并踢下线' : '用户已启用'); loadUsers(); audit.reload();
+    } catch (e) { toast(e.message, true); }
+  });
+
+  usersBox.querySelectorAll('[data-u-reset2fa]').forEach((b) => b.onclick = async () => {
+    const ok = await confirmDanger({
+      title: '重置两步验证',
+      message: `清除用户 <b>${esc(b.dataset.uName)}</b> 的两步验证（密钥与全部恢复码）？该用户之后仅凭密码即可登录，需重新绑定验证器。`,
+      confirmLabel: '重置两步验证',
+    });
+    if (!ok) return;
+    try {
+      await api(`/users/${b.dataset.uReset2fa}/reset-2fa`, { method: 'DELETE' });
+      toast(`已重置 ${b.dataset.uName} 的两步验证`);
+      if (b.dataset.uName === state.username) rerender();
+      loadUsers(); audit.reload();
     } catch (e) { toast(e.message, true); }
   });
 

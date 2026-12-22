@@ -176,8 +176,14 @@ export const WRITE_RULES = [
   ['[data-u-areas]', null],
   ['[data-u-dis]', null],
   ['[data-u-del]', null],
-  // 自助：改自己的密码、注销自己的会话，任何角色都允许
+  ['[data-u-reset2fa]', null],
+  // 自助：改自己的密码、管理自己的两步验证、注销自己的会话，任何角色都允许
   ['#pw-save', 'self'],
+  ['#totp-start-btn', 'self'],
+  ['#totp-enable-btn', 'self'],
+  ['#totp-cancel-btn', 'self'],
+  ['#totp-recovery-ok', 'self'],
+  ['#totp-disable-btn', 'self'],
   ['#logout-all', 'self'],
 
   // 刻意不登记：#k-send（通用 API 控制台）。同一个按钮既可能发 GET（任何角色都允许），

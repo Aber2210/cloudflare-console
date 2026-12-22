@@ -309,6 +309,117 @@ export async function run() {
     check('editor 不能改速率限制规则（Rulesets 写端点未登记写区域，fail-closed）',
       edRl.status === 403 && /不属于任何已授权区域/.test(edRlBody.error || ''),
       `${edRl.status} ${edRlBody.error}`);
+
+    // ---- 面板 TOTP 两步验证（RFC 4226/6238 + 一次性恢复码 + 登录二次验证 + 管理员重置） ----
+    const totp = require('../server/totp.js');
+    const vecSecret = totp.base32Encode(Buffer.from('12345678901234567890'));
+    check('TOTP：RFC 6238 向量（T=59s → 287082）',
+      vecSecret === 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ' && totp.codeAt(vecSecret, 59000) === '287082');
+
+    const tfName = `tf${Date.now().toString(36)}`;
+    const tfH = await mkUser(tfName, 'viewer', []);
+    const tfPass = 'vw-pass-67890'; // mkUser 改密后的口令
+    const apiReq = async (p, opts = {}) => {
+      const r = await fetch(`${base}/api${p}`, {
+        method: opts.method || (opts.body !== undefined ? 'POST' : 'GET'),
+        headers: opts.headers || tfH,
+        body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      });
+      let j = null;
+      try { j = await r.json(); } catch { /* ignore */ }
+      return { status: r.status, body: j };
+    };
+    const setup1 = await apiReq('/2fa/setup', { method: 'POST' });
+    const sec1 = setup1.body?.secret || '';
+    check('2FA setup：返回 Base32 密钥与 otpauth URI（viewer 可自助）',
+      setup1.status === 200 && /^[A-Z2-7]{32}$/.test(sec1)
+        && String(setup1.body?.otpauth || '').startsWith('otpauth://totp/')
+        && String(setup1.body?.otpauth || '').includes(sec1),
+      `${setup1.status} ${JSON.stringify(setup1.body).slice(0, 100)}`);
+    const meOff = await apiReq('/me');
+    const usersList = await apiReq('/users', { headers: H });
+    const tfPublic = (usersList.body?.users || []).find((u) => u.username === tfName);
+    check('2FA 状态：/me totpEnabled=false；用户列表不泄露密钥/恢复码字段',
+      meOff.status === 200 && meOff.body?.totpEnabled === false
+        && tfPublic && tfPublic.totpEnabled === false
+        && !Object.keys(tfPublic).some((k) => /totp|recovery/i.test(k) && k !== 'totpEnabled')
+        && !JSON.stringify(usersList.body || {}).includes(sec1),
+      JSON.stringify({ me: meOff.body, tf: tfPublic }));
+
+    const setupCode = totp.codeAt(sec1, Date.now());
+    const badEnable = await apiReq('/2fa/enable', { body: { code: setupCode === '000000' ? '111111' : '000000' } });
+    check('2FA enable：错误验证码被拒绝且不启用',
+      badEnable.status === 400 && (await apiReq('/me')).body?.totpEnabled === false,
+      `${badEnable.status} ${JSON.stringify(badEnable.body)}`);
+
+    const en1 = await apiReq('/2fa/enable', { body: { code: setupCode } });
+    const meOn = await apiReq('/me');
+    const rc1 = Array.isArray(en1.body?.recoveryCodes) ? en1.body.recoveryCodes : [];
+    check('2FA enable：正确验证码启用并一次性返回 8 个恢复码',
+      en1.status === 200 && rc1.length === 8 && rc1.every((c) => /^[A-Z2-9]{4}(?:-[A-Z2-9]{4}){2}$/.test(c))
+        && meOn.body?.totpEnabled === true && meOn.body?.totpRecoveryRemaining === 8,
+      `${en1.status} codes=${rc1.length} me=${JSON.stringify(meOn.body)}`);
+    const loginTf = async (body) => {
+      const r = await fetch(`${base}/api/login`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: tfName, password: tfPass, ...body }),
+      });
+      let j = null; try { j = await r.json(); } catch { /* ignore */ }
+      return { status: r.status, body: j };
+    };
+    const lNoCode = await loginTf({});
+    check('登录：启用了 2FA 的账号只给密码 → 401 totpRequired 且不签发令牌',
+      lNoCode.status === 401 && lNoCode.body?.totpRequired === true && !lNoCode.body?.token,
+      `${lNoCode.status} ${JSON.stringify(lNoCode.body)}`);
+    const lBad = await loginTf({ totpCode: '000000' === setupCode ? '111111' : '000000' });
+    check('登录：2FA 验证码错误 → 401 且不签发令牌',
+      lBad.status === 401 && lBad.body?.totpRequired === true && !lBad.body?.token,
+      `${lBad.status} ${JSON.stringify(lBad.body)}`);
+    const nextCode = totp.codeAt(sec1, Date.now() + 30000);
+    const lOk = await loginTf({ totpCode: nextCode });
+    check('登录：密码 + 下一步动态码 → 200 签发令牌',
+      lOk.status === 200 && typeof lOk.body?.token === 'string' && lOk.body?.totpEnabled === true,
+      `${lOk.status} ${JSON.stringify(lOk.body).slice(0, 120)}`);
+    const lReplay = await loginTf({ totpCode: nextCode });
+    check('登录：同一动态码重放被拒（RFC 6238 防重放）',
+      lReplay.status === 401 && lReplay.body?.totpRequired === true && !lReplay.body?.token,
+      `${lReplay.status} ${JSON.stringify(lReplay.body)}`);
+    const lRec = await loginTf({ totpCode: rc1[0] });
+    const lRecAgain = await loginTf({ totpCode: rc1[0] });
+    check('登录：恢复码可用一次且消费后不可复用',
+      lRec.status === 200 && typeof lRec.body?.token === 'string'
+        && lRecAgain.status === 401 && lRecAgain.body?.totpRequired === true
+        && (await apiReq('/me')).body?.totpRecoveryRemaining === 7,
+      JSON.stringify({ first: lRec.status, again: lRecAgain.status }));
+
+    const disBadPw = await apiReq('/2fa/disable', { body: { password: 'wrong-password-123', code: rc1[1] } });
+    check('禁用 2FA：密码错误被拒绝', disBadPw.status === 400, `${disBadPw.status} ${JSON.stringify(disBadPw.body)}`);
+    const disOk = await apiReq('/2fa/disable', { body: { password: tfPass, code: rc1[1] } });
+    const meAfterDis = await apiReq('/me');
+    const lAfterDis = await loginTf({});
+    check('禁用 2FA：密码 + 未用恢复码成功；之后仅凭密码可登录',
+      disOk.status === 200 && meAfterDis.body?.totpEnabled === false
+        && meAfterDis.body?.totpRecoveryRemaining === 0
+        && lAfterDis.status === 200 && typeof lAfterDis.body?.token === 'string',
+      `${disOk.status} me=${JSON.stringify(meAfterDis.body)} login=${lAfterDis.status}`);
+
+    const setup2 = await apiReq('/2fa/setup', { method: 'POST' });
+    const sec2 = setup2.body?.secret || '';
+    const en2 = await apiReq('/2fa/enable', { body: { code: totp.codeAt(sec2, Date.now()) } });
+    check('2FA 可重新启用（禁用后状态清理干净）',
+      setup2.status === 200 && en2.status === 200 && (await apiReq('/me')).body?.totpEnabled === true,
+      `${setup2.status}/${en2.status}`);
+    const tfUser = (await apiReq('/users', { headers: H })).body?.users?.find((u) => u.username === tfName);
+    const tfId = tfUser?.id || '';
+    const selfReset = await apiReq(`/users/${tfId}/reset-2fa`, { method: 'DELETE' });
+    check('非管理员不能重置两步验证（403）', selfReset.status === 403, `${selfReset.status} ${JSON.stringify(selfReset.body)}`);
+    const adminReset = await apiReq(`/users/${tfId}/reset-2fa`, { method: 'DELETE', headers: H });
+    const oldTokenMe = await apiReq('/me');
+    const lAfterReset = await loginTf({});
+    check('管理员重置 2FA：清除配置、旧会话失效、密码单因子可登录',
+      adminReset.status === 200 && oldTokenMe.status === 401
+        && lAfterReset.status === 200 && lAfterReset.body?.totpEnabled === false && typeof lAfterReset.body?.token === 'string',
+      `${adminReset.status} oldMe=${oldTokenMe.status} login=${lAfterReset.status}`);
   }
 
 

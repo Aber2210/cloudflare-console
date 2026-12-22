@@ -27,6 +27,10 @@ function renderLogin() {
     <input name="username" autocomplete="username" required />
     <label>密码</label>
     <input name="password" type="password" autocomplete="current-password" required />
+    <div id="login-totp-wrap" style="display:none">
+      <label>两步验证码</label>
+      <input id="login-totp" name="totpCode" inputmode="numeric" autocomplete="one-time-code" placeholder="6 位动态码或恢复码" />
+    </div>
     <button class="btn primary" style="width:100%;justify-content:center;margin-top:18px" type="submit">登 录</button>
     ${state.hints ? `<div class="login-hint">首次启动的初始密码会打印在容器日志中（<code>docker logs</code>）。
       当前环境：<code>${esc(state.appEnv)}</code></div>` : ''}
@@ -38,11 +42,19 @@ function renderLogin() {
     const errBox = document.getElementById('login-err');
     errBox.innerHTML = '';
     const btn = form.querySelector('button');
+    const totpWrap = document.getElementById('login-totp-wrap');
+    const totpInput = document.getElementById('login-totp');
+    const totpCode = totpWrap && totpWrap.style.display !== 'none' && totpInput
+      ? String(totpInput.value || '').trim() : '';
     btn.disabled = true; btn.textContent = '登录中…';
     try {
       const r = await api('/login', {
         method: 'POST',
-        body: JSON.stringify({ username: form.username.value, password: form.password.value }),
+        body: JSON.stringify({
+          username: form.username.value,
+          password: form.password.value,
+          totpCode,
+        }),
         logoutOn401: false,
       });
       state.token = r.token;
@@ -64,6 +76,10 @@ function renderLogin() {
       go(state.mustChangePassword ? '#/settings' : '#/dashboard');
       if (state.mustChangePassword) toast('当前为初始密码，请立即修改', true);
     } catch (err) {
+      // 口令正确但账号启用了两步验证：显示验证码输入并聚焦；口令错误时不显示
+      const needTotp = !!(err && err.payload && err.payload.totpRequired);
+      if (totpWrap) totpWrap.style.display = needTotp ? '' : 'none';
+      if (needTotp && totpInput) totpInput.focus();
       errBox.innerHTML = errorBox(err);
       btn.disabled = false; btn.textContent = '登 录';
     }

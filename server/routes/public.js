@@ -10,6 +10,7 @@ const {
 const store = require('../store');
 const fs = require('node:fs');
 const { burnPasswordCheck, randomId, signSession, verifyPasswordAsync } = require('../crypto');
+const totp = require('../totp');
 const { APP_VERSION } = require('../util');
 
 async function handle(ctx) {
@@ -118,6 +119,47 @@ async function handle(ctx) {
         : await burnPasswordCheck(password);
 
       if (active && passOk) {
+        // 两步验证：口令正确但缺少验证码时不签发令牌（也不计失败，避免正常两步登录被自己锁住）；
+        // 验证码错误/重放/恢复码无效与密码错误共用同一套失败计数与限流。
+        if (user.totpSecretEnc) {
+          const code = String(body.totpCode ?? body.code ?? '').trim();
+          if (!code) {
+            return json(res, 401, { error: '请输入两步验证码', totpRequired: true });
+          }
+          let secondOk = false;
+          let stepUsed = null;
+          const secret = store.getTotpSecret(user.id);
+          if (secret) {
+            const v = totp.verify(secret, code);
+            // RFC 6238 防重放：同一时间步（或更早）的动态码不能再次使用
+            if (v.ok && v.step > store.getTotpLastStep(user.id)) {
+              secondOk = true;
+              stepUsed = v.step;
+            }
+          }
+          if (!secondOk) secondOk = store.consumeRecoveryCode(user.id, code);
+          if (!secondOk) {
+            rec.fails += 1;
+            rec.last = now;
+            if (rec.fails >= MAX_FAILS) { rec.lockedUntil = now + LOCK_MS; rec.fails = 0; }
+            attempts.set(key, rec);
+            g.fails += 1;
+            urec.fails += 1;
+            urec.last = now;
+            store.audit({ action: 'login', ip, ok: false, user: user.username });
+            if (urec.fails > USER_FAILS_MAX) {
+              const wait = Math.max(1, Math.ceil((urec.windowStart + USER_WINDOW_MS - now) / 1000));
+              return json(res, 429, {
+                error: '该账号的登录失败次数过多，请稍后再试（换 IP 不会解除）',
+              }, { 'Retry-After': String(wait) });
+            }
+            if (g.fails > GLOBAL_MAX_FAILS) {
+              return json(res, 429, { error: '登录尝试过于频繁，请稍后再试' }, { 'Retry-After': '300' });
+            }
+            return json(res, 401, { error: '两步验证码不正确', totpRequired: true });
+          }
+          if (stepUsed != null) store.setTotpLastStep(user.id, stepUsed);
+        }
         // U11：口令校验成功后，若账号保存的 passN 与当前 SCRYPT_N 不同，后台透明升级为新参数
         try { await store.upgradeUserPassIfNeeded(user.id, password); } catch { /* 升级失败不影响登录 */ }
         attempts.delete(key);
@@ -147,6 +189,7 @@ async function handle(ctx) {
           expiresIn: SESSION_TTL,
           user: user.username,
           role: user.role,
+          totpEnabled: !!user.totpSecretEnc,
           writeAreas: store.sanitizeWriteAreas(user.scope && user.scope.writeAreas),
           mustChangePassword: !!user.mustChangePassword,
           version: APP_VERSION,

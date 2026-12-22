@@ -8,6 +8,7 @@ import {
 import { layout } from '../shell.js';
 import { usersHtml, auditHtml, bindAudit, bindUsers } from './settings-users.js';
 import { logforwardHtml, backupHtml, autobackupHtml, bindBackup } from './settings-backup.js';
+import { totpHtml, bindTotp } from './settings-totp.js';
 
 
 // ==================== 视图：设置 ====================
@@ -59,6 +60,7 @@ export async function viewSettings(ctx) {
         改密成功后本页会自动刷新并一次性载入它们，不需要手动刷新。
       </p>
     </div>` : ''}
+    ${totpHtml()}
     ${logforwardHtml(adminReady)}
     ${usersHtml(adminReady)}
     ${auditHtml(adminReady)}
@@ -68,6 +70,7 @@ export async function viewSettings(ctx) {
   bindAudit(adminReady, audit);
   bindBackup(adminReady, checkBackupPass);
   bindUsers(adminReady, audit);
+  bindTotp();
 
   document.getElementById('logout-all').onclick = async () => {
     try { await api('/logout', { method: 'POST' }); } catch { /* ignore */ }

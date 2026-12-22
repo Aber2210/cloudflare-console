@@ -1,9 +1,13 @@
 // store/users.js — 多用户账户、角色与细粒度 scope（凭据/域名/写区域）
 'use strict';
+const crypto = require('node:crypto');
 const clock = require('../clock');
-const { hashPasswordAsync, randomId, SCRYPT_N } = require('../crypto');
+const {
+  hashPasswordAsync, randomId, SCRYPT_N, encryptText, decryptText,
+} = require('../crypto');
+const { hashRecoveryCode } = require('../totp');
 const { USERS_FILE, readJson, writeJson } = require('./fsx');
-const { getConfig, saveConfig } = require('./config');
+const { getConfig, saveConfig, getEncKey } = require('./config');
 const { normalizeZonePatterns } = require('./zone-patterns');
 
 // ---------- users（多用户 + 角色） ----------
@@ -62,6 +66,8 @@ function publicUser(u) {
     role: u.role,
     disabled: !!u.disabled,
     mustChangePassword: !!u.mustChangePassword,
+    // 只暴露开关，绝不把密钥密文、恢复码哈希或 lastStep 带出到接口
+    totpEnabled: !!u.totpSecretEnc,
     createdAt: u.createdAt,
     lastLoginAt: u.lastLoginAt || null,
     scope: {
@@ -257,6 +263,103 @@ function removeUser(id) {
   return true;
 }
 
+// ---------- TOTP 两步验证 ----------
+// 存储约定：secret 用卷内 encKey 做 AES-256-GCM 加密（AAD 绑定 user.id，防密文跨用户搬运）；
+// 恢复码只存 SHA-256 哈希与 usedAt（明文只在启用响应里出现一次）；lastStep 用于 RFC 6238 防重放。
+// 当前只依赖 encKey + config 的备份包恢复链路会随包带走 encKey，因此恢复后密钥仍可解密；
+// 旧 users.json 没有这些字段即视为未启用，完全兼容。
+const totpAad = (u) => `${u.id}:totp`;
+
+function setTotpPending(id, secret) {
+  const u = findUserById(id);
+  if (!u) return false;
+  u.totpPendingEnc = encryptText(secret, getEncKey(), totpAad(u));
+  saveUsers();
+  return true;
+}
+
+function getTotpPendingSecret(id) {
+  const u = findUserById(id);
+  if (!u || !u.totpPendingEnc) return null;
+  try { return decryptText(u.totpPendingEnc, getEncKey(), totpAad(u)); } catch { return null; }
+}
+
+function getTotpSecret(id) {
+  const u = findUserById(id);
+  if (!u || !u.totpSecretEnc) return null;
+  try { return decryptText(u.totpSecretEnc, getEncKey(), totpAad(u)); } catch { return null; }
+}
+
+/** 确认启用：pending 密文转正（不重新加密，密文与 AAD 不变）、写入恢复码哈希与 lastStep */
+function enableTotp(id, recoveryHashes, lastStep) {
+  const u = findUserById(id);
+  if (!u || !u.totpPendingEnc) return false;
+  u.totpSecretEnc = u.totpPendingEnc;
+  delete u.totpPendingEnc;
+  u.totpRecovery = (Array.isArray(recoveryHashes) ? recoveryHashes : [])
+    .map((hash) => ({ hash, usedAt: null }));
+  u.totpLastStep = Number.isInteger(lastStep) && lastStep >= 0 ? lastStep : 0;
+  saveUsers();
+  return true;
+}
+
+function clearTotpFields(u) {
+  delete u.totpSecretEnc;
+  delete u.totpPendingEnc;
+  delete u.totpRecovery;
+  delete u.totpLastStep;
+}
+
+function disableTotp(id) {
+  const u = findUserById(id);
+  if (!u) return false;
+  clearTotpFields(u);
+  saveUsers();
+  return true;
+}
+
+// 管理员重置（清掉 active 与 pending 两态）
+const resetTotp = disableTotp;
+
+function getTotpLastStep(id) {
+  const u = findUserById(id);
+  return u && Number.isInteger(u.totpLastStep) ? u.totpLastStep : 0;
+}
+
+function setTotpLastStep(id, step) {
+  const u = findUserById(id);
+  if (!u || !Number.isInteger(step) || step < 0) return false;
+  u.totpLastStep = step;
+  saveUsers();
+  return true;
+}
+
+/** 消费一个未使用的恢复码：遍历全部未用项并恒定时间比较，命中才标记 usedAt */
+function consumeRecoveryCode(id, code) {
+  const u = findUserById(id);
+  if (!u || !Array.isArray(u.totpRecovery) || !u.totpRecovery.length) return false;
+  const normalized = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!normalized) return false;
+  const want = Buffer.from(hashRecoveryCode(normalized), 'hex');
+  let hit = -1;
+  for (let i = 0; i < u.totpRecovery.length; i++) {
+    const item = u.totpRecovery[i];
+    if (!item || item.usedAt) continue;
+    const got = Buffer.from(String(item.hash || ''), 'hex');
+    const same = got.length === want.length && got.length > 0 && crypto.timingSafeEqual(got, want);
+    if (same && hit < 0) hit = i;
+  }
+  if (hit < 0) return false;
+  u.totpRecovery[hit].usedAt = clock.iso();
+  saveUsers();
+  return true;
+}
+
+function totpRecoveryRemaining(user) {
+  if (!user || !Array.isArray(user.totpRecovery)) return 0;
+  return user.totpRecovery.filter((x) => x && !x.usedAt).length;
+}
+
 function resetUsersCache() { users = null; }
 
 
@@ -264,5 +367,7 @@ module.exports = {
   loadUsers, saveUsers, publicUser, listUsers, findUserByName, findUserById,
   countAdmins, WRITE_AREAS, DEFAULT_WRITE_AREAS, sanitizeWriteAreas, normalizeScope,
   addUser, updateUser, setUserPassword, upgradeUserPassIfNeeded, bumpUserSession, touchLogin, removeUser,
+  setTotpPending, getTotpPendingSecret, getTotpSecret, enableTotp, disableTotp, resetTotp,
+  getTotpLastStep, setTotpLastStep, consumeRecoveryCode, totpRecoveryRemaining,
   resetUsersCache,
 };

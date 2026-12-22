@@ -29,6 +29,8 @@ async function handle(ctx) {
         // 这只是体验层，真正的判定在下面的写路径守卫里（每次请求现读）。
         writeAreas: store.sanitizeWriteAreas(auth.user.scope && auth.user.scope.writeAreas),
         mustChangePassword: !!auth.user.mustChangePassword,
+        totpEnabled: !!auth.user.totpSecretEnc,
+        totpRecoveryRemaining: store.totpRecoveryRemaining(auth.user),
         version: APP_VERSION,
       });
     }

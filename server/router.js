@@ -52,9 +52,9 @@ async function handleApi(req, res, parsedUrl = null) {
       }
     }
 
-    // 只读角色：除查询与「改自己密码 / 登出 / 读自身信息」外，一律拒绝写操作。
+    // 只读角色：除查询与「改自己密码 / 2FA 自助 / 登出 / 读自身信息」外，一律拒绝写操作。
     // 这是真正的安全边界；前端的置灰只是体验层。
-    const READ_ONLY_ALLOWED = new Set(['/logout', '/password', '/me']);
+    const READ_ONLY_ALLOWED = new Set(['/logout', '/password', '/me', '/2fa/setup', '/2fa/enable', '/2fa/disable']);
     // 语义上是「读」的 POST 端点：只读账号也应该能用，否则连流量分析页和 R2 下载都打不开。
     // （D1 的 SQL 端点不在白名单里——它能改数据，属于写操作。）
     const READ_ONLY_POST = [/^\/analytics\/[\w-]+$/, /^\/r2\/[\w-]+\/ticket$/];

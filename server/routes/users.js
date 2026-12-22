@@ -13,7 +13,7 @@ async function handle(ctx) {
   let m;
 
     // ===== 用户管理（仅管理员） =====
-    if (p === '/users' || /^\/users\/[\w-]+$/.test(p)) {
+    if (p === '/users' || /^\/users\/[\w-]+(?:\/reset-2fa)?$/.test(p)) {
       if (auth.role !== 'admin') {
         return json(res, 403, { error: '只有管理员可以管理用户' });
       }
@@ -63,6 +63,24 @@ async function handle(ctx) {
         action: 'user-add', ip: clientIp(req), user: auth.user.username, target: username, role,
       });
       return json(res, 200, { user: created });
+    }
+
+    // ===== 管理员重置其他用户的两步验证（丢失验证器/恢复码时的唯一救援入口） =====
+    m = /^\/users\/([\w-]+)\/reset-2fa$/.exec(p);
+    if (m) {
+      if (method !== 'DELETE') return json(res, 405, { error: '不支持的方法' }, { Allow: 'DELETE' });
+      const target = store.findUserById(m[1]);
+      if (!target) return json(res, 404, { error: '用户不存在' });
+      if (!target.totpSecretEnc && !target.totpPendingEnc) {
+        return json(res, 400, { error: '该用户未启用两步验证' });
+      }
+      store.resetTotp(target.id);
+      // 非本人时轮换其会话版本（被重置者需重新登录；管理员重置自己不清掉当前会话）
+      if (target.id !== auth.user.id) store.bumpUserSession(target.id);
+      store.audit({
+        action: 'user-reset-2fa', ip: clientIp(req), user: auth.user.username, target: target.username,
+      });
+      return json(res, 200, { ok: true });
     }
 
     m = /^\/users\/([\w-]+)$/.exec(p);
