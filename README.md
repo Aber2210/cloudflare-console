@@ -573,9 +573,9 @@ npm run deploy:check -- --base http://127.0.0.1:8091   # 连带验证运行中�
 npm run ci   # check → test → deploy:check → image:check → ui:ci
 ```
 
-`.github/workflows/ci.yml` 把同样的事情放进两个 job：Linux 上跑接口断言/部署面/镜像布局，Windows 上跑界面检查（需要真实浏览器内核）。零依赖所以没有 `npm install` 步骤——构建不依赖 registry。
+`.github/workflows/ci.yml` 把同样的事情拆成四个 job：① Linux 上跑 Node 18 / 22 工程矩阵的语法检查与接口断言；② Linux 上跑部署面自检与镜像布局验收；③ Linux 上真实 `docker build` 并按 Dockerfile 启动容器，检查非 root、`/api/health` 与 `/api/ready`；④ Windows 上跑界面检查（需要真实浏览器内核）。零依赖所以没有 `npm install` 步骤——构建不依赖 registry。
 
-它的定位是**补齐"本机装不了 Docker"这段空白**，不是替代真实构建：镜像里的 Node 版本、alpine 的 musl 兼容性、卷权限这些仍然只有 `docker build && docker compose up` 能证。
+它的定位是**补齐"本机装不了 Docker"这段空白**；真实 `docker build` / 容器启动（alpine 的 musl、非 root、卷写入与健康就绪）由 CI 的 `docker` job 验证；`docker compose up` 的编排语义仍需部署方自测。
 
 而 `npm run image:check` 把这段空白再补一块——它不只做静态检查，而是**按 Dockerfile 的 COPY 指令把运行时文件复制到一个空目录**（模拟镜像的 `/app`），然后在那棵目录树里**真的把服务跑起来**：
 

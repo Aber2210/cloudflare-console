@@ -3,6 +3,7 @@ name: ci
 # 这个仓库的检查有五种：语法检查、接口断言、部署面（Dockerfile/compose/README/代码一致性）、
 # 镜像布局（按 Dockerfile 的 COPY 复制后真的跑起来）、UI（无头浏览器）。
 # 它们过去全靠"我记得跑"，而一次偷懒就会让防线失效——所以固化在这里。
+# 另含 Node 18/22 工程矩阵与真实 docker build/run（alpine/musl/非 root/卷写入）。
 on:
   push:
     branches: [main, master]
@@ -10,31 +11,81 @@ on:
   workflow_dispatch:
 
 jobs:
-  api-and-deploy:
-    name: 接口断言 / 部署面 / 镜像布局
+  test:
+    name: 语法检查 + 接口断言（Node ${{ matrix.node }}）
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['18', '22']
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
-          node-version: '22'
+          node-version: ${{ matrix.node }}
       # 零依赖：没有 npm install 步骤，构建不依赖 registry
       - name: 语法检查
         run: npm run check
       - name: 接口与安全断言（含桩服务）
         run: npm test
+
+  deploy-and-image:
+    name: 部署面自检 / 镜像布局验收
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
       - name: 部署面自检（Dockerfile / compose / README / 代码）
         run: npm run deploy:check
       - name: 镜像布局验收（按 Dockerfile 的 COPY 复现并启动）
         run: npm run image:check
+
+  docker:
+    name: 真实 Docker 构建与容器冒烟（node:22-alpine）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: docker build
+        run: docker build -t cf-console:ci .
+      - name: 非 root / 健康与就绪检查 / 容器日志
+        run: |
+          set -euo pipefail
+          docker run -d --name cf-ci -p 18080:8080 \
+            -e ADMIN_USER=ci -e ADMIN_PASSWORD=ci-pass-12345 \
+            cf-console:ci
+          ok=0
+          for i in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:18080/api/health > /tmp/health.json 2>/dev/null; then ok=1; break; fi
+            sleep 1
+          done
+          docker logs cf-ci || true
+          [ "$ok" = "1" ]
+          cat /tmp/health.json
+          grep -q '"ok":true' /tmp/health.json
+          rc=0
+          for i in $(seq 1 20); do
+            code=$(curl -sS -o /tmp/ready.json -w '%{http_code}' http://127.0.0.1:18080/api/ready)
+            if [ "$code" = "200" ]; then rc=1; break; fi
+            sleep 1
+          done
+          cat /tmp/ready.json
+          [ "$rc" = "1" ]
+          uid=$(docker exec cf-ci id -u)
+          echo "container uid=$uid"
+          [ "$uid" != "0" ]
+      - name: 清理
+        if: always()
+        run: docker rm -f cf-ci >/dev/null 2>&1 || true
 
   ui:
     name: 界面检查（无头 Edge）
     # 无头浏览器需要真实内核：windows runner 自带 Edge，路径与本地默认值一致
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
       - name: 起桩与实例并跑 UI 检查
