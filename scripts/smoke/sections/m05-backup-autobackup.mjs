@@ -210,7 +210,9 @@ export async function run() {
   // 这是整个功能的核心保证：备份包自带 encKey，所以目标实例原来的密钥是什么都不影响。
   const keyA = JSON.parse(fs.readFileSync(path.join(DATA, 'config.json'), 'utf8')).encKey;
   const migData = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-console-migrate-'));
-  const migPort = PORT + 7;
+  // 与 m04 轮转实例的 PORT+7 错开：Linux 上 SIGTERM 尚未退完时新实例绑同一端口会失败，
+  // 健康检查会误命中旧实例，随后读 migData/config.json 报 ENOENT（GitHub Actions 捕获）。
+  const migPort = PORT + 82;
   const mig = spawn(process.execPath, [path.join(ROOT, 'server', 'index.js')], {
     env: { ...ENV, PORT: String(migPort), DATA_DIR: migData }, stdio: ['ignore', 'pipe', 'pipe'],
   });
