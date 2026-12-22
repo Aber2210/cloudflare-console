@@ -536,6 +536,7 @@ const server = http.createServer((req, res) => {
     [new RegExp(`^/client/v4/zones/${Z32}/settings$`), ['GET']],
     [new RegExp(`^/client/v4/zones/${Z32}/settings/[a-z0-9_]+$`), ['GET', 'PATCH']],
     [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/storage/kv/namespaces$`), ['GET', 'POST']],
+    [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/queues$`), ['GET']],
     [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/email/routing/addresses$`), ['GET', 'POST']],
     [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/email/routing/addresses/[^/]+$`), ['GET', 'DELETE']],
     [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/pages/projects$`), ['GET', 'POST']],
@@ -837,6 +838,15 @@ const server = http.createServer((req, res) => {
   }
   if (url.pathname === `/client/v4/accounts/${ACCOUNT_ID}/workers/scripts`) {
     return send(200, { success: true, result: [{ id: 'demo-worker', modified_on: '2026-10-20T08:00:00Z' }] });
+  }
+  if (/^\/client\/v4\/accounts\/[a-f0-9]{32}\/queues$/.test(url.pathname)) {
+    return send(200, {
+      success: true,
+      result: [
+        { queue_id: 'q-demo-1', queue_name: 'demo-queue' },
+        { queue_id: 'q-demo-2', queue_name: 'emails-queue' },
+      ],
+    });
   }
   // 域名级 Worker 路由：增删都落到内存，GET 才能反映"真的加上了"
   const wr = /^\/client\/v4\/zones\/([a-f0-9]{32})\/workers\/routes(?:\/([^/]+))?$/.exec(url.pathname);

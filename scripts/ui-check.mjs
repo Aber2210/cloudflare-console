@@ -820,6 +820,7 @@ try {
         const type = document.getElementById('wb-type');
         const target = document.getElementById('wb-target');
         if (!type || !target) return { err: 'no-editor' };
+        const types = [...type.options].map((o) => o.value);
         type.value = 'kv_namespace';
         type.dispatchEvent(new Event('change'));
         const opts = [...target.options].map((o) => o.value);
@@ -827,7 +828,27 @@ try {
         document.getElementById('wb-add').click();
         await new Promise((r) => setTimeout(r, 200));
         const listText = (document.getElementById('wb-list') || {}).textContent || '';
-        if (!listText.includes('UI_KV')) return { err: 'not-added', opts };
+        if (!listText.includes('UI_KV')) return { err: 'not-added', opts, types };
+        // Service 绑定：目标来自 workers/scripts
+        type.value = 'service';
+        type.dispatchEvent(new Event('change'));
+        const serviceOpts = [...target.options].map((o) => o.value);
+        if (serviceOpts.includes('demo-worker')) target.value = 'demo-worker';
+        document.getElementById('wb-name').value = 'AUTH_SERVICE';
+        document.getElementById('wb-add').click();
+        await new Promise((r) => setTimeout(r, 200));
+        // Queue 绑定：目标来自 queues
+        type.value = 'queue';
+        type.dispatchEvent(new Event('change'));
+        const queueOpts = [...target.options].map((o) => o.value);
+        if (queueOpts.includes('demo-queue')) target.value = 'demo-queue';
+        document.getElementById('wb-name').value = 'JOBS';
+        document.getElementById('wb-add').click();
+        await new Promise((r) => setTimeout(r, 200));
+        const listText2 = (document.getElementById('wb-list') || {}).textContent || '';
+        if (!listText2.includes('AUTH_SERVICE') || !listText2.includes('JOBS')) {
+          return { err: 'service-queue-not-added', opts, types, serviceOpts, queueOpts };
+        }
         document.getElementById('wb-save').click();
         for (let i = 0; i < 24; i++) {
           await new Promise((r) => setTimeout(r, 250));
@@ -839,17 +860,30 @@ try {
           { headers: { Authorization: 'Bearer ' + t } })).json();
         const list = (r.result && r.result.bindings) || [];
         return {
-          opts,
+          opts, types, serviceOpts, queueOpts,
           names: list.map((x) => x.name),
           uiKv: list.find((x) => x.name === 'UI_KV'),
+          authService: list.find((x) => x.name === 'AUTH_SERVICE'),
+          jobs: list.find((x) => x.name === 'JOBS'),
           oldKv: list.find((x) => x.name === 'DEMO_KV'),
           plain: list.find((x) => x.name === 'API_BASE'),
         };
       })()`);
       if (added.err) errors.push(`Worker 绑定编辑器异常（${added.err}）`);
       else if (!added.opts || !added.opts.includes('ns-demo')) errors.push(`绑定目标下拉没有列出已有 KV（${JSON.stringify(added.opts)}）`);
-      else if (!added.uiKv || added.uiKv.type !== 'kv_namespace' || added.uiKv.namespace_id !== 'ns-demo') {
+      else if (!added.types || !added.types.includes('service') || !added.types.includes('queue')) {
+        errors.push(`绑定类型下拉缺少 Service / Queue（${JSON.stringify(added.types)}）`);
+      } else if (!added.serviceOpts || !added.serviceOpts.includes('demo-worker')) {
+        errors.push(`Service 绑定目标下拉没有列出 Worker 脚本（${JSON.stringify(added.serviceOpts)}）`);
+      } else if (!added.queueOpts || !added.queueOpts.includes('demo-queue')) {
+        errors.push(`Queue 绑定目标下拉没有列出队列（${JSON.stringify(added.queueOpts)}）`);
+      } else if (!added.uiKv || added.uiKv.type !== 'kv_namespace' || added.uiKv.namespace_id !== 'ns-demo') {
         errors.push(`新增 KV 绑定没有正确落库（${JSON.stringify(added.names)}）`);
+      } else if (!added.authService || added.authService.type !== 'service' || added.authService.service !== 'demo-worker'
+        || added.authService.environment !== 'production') {
+        errors.push(`新增 Service 绑定没有正确落库（${JSON.stringify(added.authService)}）`);
+      } else if (!added.jobs || added.jobs.type !== 'queue' || added.jobs.queue_name !== 'demo-queue') {
+        errors.push(`新增 Queue 绑定没有正确落库（${JSON.stringify(added.jobs)}）`);
       } else if (!added.oldKv || !added.plain) {
         errors.push(`保存绑定后原有绑定丢失（${JSON.stringify(added.names)}）`);
       } else {
@@ -859,19 +893,24 @@ try {
             await new Promise((r) => setTimeout(r, 250));
             if (document.getElementById('wb-type')) break;
           }
-          const rows = [...document.querySelectorAll('#wb-list tbody tr')];
-          const row = rows.find((tr) => tr.textContent.includes('UI_KV'));
-          const del = row && row.querySelector('[data-wb-del]');
-          if (!del) return { err: 'no-del' };
-          del.click();
-          for (let i = 0; i < 20; i++) {
-            await new Promise((r) => setTimeout(r, 200));
-            const ok = document.querySelector('[data-modal-ok]');
-            if (ok) { ok.click(); break; }
-          }
-          await new Promise((r) => setTimeout(r, 250));
+          const removeByName = async (label) => {
+            const rows = [...document.querySelectorAll('#wb-list tbody tr')];
+            const row = rows.find((tr) => tr.textContent.includes(label));
+            const del = row && row.querySelector('[data-wb-del]');
+            if (!del) return false;
+            del.click();
+            for (let i = 0; i < 20; i++) {
+              await new Promise((r) => setTimeout(r, 200));
+              const ok = document.querySelector('[data-modal-ok]');
+              if (ok) { ok.click(); break; }
+            }
+            await new Promise((r) => setTimeout(r, 250));
+            return true;
+          };
+          if (!(await removeByName('UI_KV'))) return { err: 'no-del-kv' };
+          if (!(await removeByName('JOBS'))) return { err: 'no-del-queue' };
           const afterList = (document.getElementById('wb-list') || {}).textContent || '';
-          if (afterList.includes('UI_KV')) return { err: 'not-removed-from-list' };
+          if (afterList.includes('UI_KV') || afterList.includes('JOBS')) return { err: 'not-removed-from-list' };
           document.getElementById('wb-save').click();
           for (let i = 0; i < 24; i++) {
             await new Promise((r) => setTimeout(r, 250));
@@ -886,12 +925,15 @@ try {
             names: list.map((x) => x.name),
             oldKv: !!list.find((x) => x.name === 'DEMO_KV'),
             oldPlain: !!list.find((x) => x.name === 'API_BASE'),
+            authService: !!list.find((x) => x.name === 'AUTH_SERVICE' && x.type === 'service'),
           };
         })()`);
         if (removed.err) errors.push(`Worker 绑定移除流程异常（${removed.err}）`);
         else if (removed.names.includes('UI_KV')) errors.push('界面移除后 KV 绑定仍在服务端');
+        else if (removed.names.includes('JOBS')) errors.push('界面移除后 Queue 绑定仍在服务端');
+        else if (!removed.authService) errors.push('移除 KV/Queue 绑定后 Service 绑定丢失');
         else if (!removed.oldKv || !removed.oldPlain) errors.push(`移除一条绑定后其它绑定丢失（${JSON.stringify(removed.names)}）`);
-        else console.log('Worker 绑定编辑: 新增/移除与完整提交正常');
+        else console.log('Worker 绑定编辑: KV / Service / Queue 新增/移除与完整提交正常');
       }
     }
 

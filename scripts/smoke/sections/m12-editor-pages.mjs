@@ -778,6 +778,36 @@ export async function run() {
     check('Pages 项目设置 PATCH 写入审计',
       (au3.entries || []).some((e) => e.method === 'PATCH' && /\/pages\/projects\/demo-site$/.test(e.path || '')),
       JSON.stringify((au3.entries || []).slice(0, 4).map((e) => `${e.method} ${e.path}`)));
+
+    // ===== N96：Workers service / queue 绑定（队列目录形状 + 完整 bindings 提交读回）=====
+    const queuesRes = await fetch(`${base}/api/cf/${accId}/accounts/${cfAcc}/queues`, { headers: H });
+    const queuesBody = await queuesRes.json();
+    check('桩队列目录返回 result[]（queue_id / queue_name）',
+      queuesRes.status === 200 && Array.isArray(queuesBody.result)
+        && queuesBody.result.some((q) => q.queue_id && q.queue_name === 'demo-queue'),
+      JSON.stringify(queuesBody.result || queuesBody).slice(0, 140));
+
+    const wSettingsUrl = `${base}/api/cf/${accId}/accounts/${cfAcc}/workers/scripts/demo-worker/settings`;
+    const wSettings0 = await (await fetch(wSettingsUrl, { headers: H })).json();
+    const wBase = (wSettings0.result && wSettings0.result.bindings) || [];
+    const wPut = await fetch(wSettingsUrl, {
+      method: 'PUT', headers: H,
+      body: JSON.stringify({ bindings: [
+        ...wBase,
+        { type: 'service', name: 'AUTH_SERVICE', service: 'demo-worker', environment: 'production' },
+        { type: 'queue', name: 'JOBS', queue_name: 'demo-queue' },
+      ] }),
+    });
+    const wSettings1 = await (await fetch(wSettingsUrl, { headers: H })).json();
+    const wList = (wSettings1.result && wSettings1.result.bindings) || [];
+    const wSvc = wList.find((b) => b.name === 'AUTH_SERVICE');
+    const wQueue = wList.find((b) => b.name === 'JOBS');
+    check('Worker 绑定提交含 service 与 queue 时完整读回且保留原绑定',
+      wPut.status === 200 && wBase.length >= 2 && wList.length === wBase.length + 2
+        && !!wSvc && wSvc.type === 'service' && wSvc.service === 'demo-worker' && wSvc.environment === 'production'
+        && !!wQueue && wQueue.type === 'queue' && wQueue.queue_name === 'demo-queue'
+        && wBase.every((b) => wList.some((x) => x.name === b.name && x.type === b.type)),
+      `status=${wPut.status} names=${wList.map((b) => `${b.name}:${b.type}`).join(',')}`);
   }
 
 }

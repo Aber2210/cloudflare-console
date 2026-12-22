@@ -265,8 +265,8 @@ const WORKER_BINDING_TYPE_LABEL = {
   analytics_engine_dataset: 'Analytics', queue: 'Queue', wasm_module: 'WASM',
   text_blob: 'Text', inherit: 'Inherit',
 };
-// 可由「编辑绑定」新增/移除的类型：只覆盖最常用的三种资源绑定，其它绑定（含 Secret）原样保留
-const WORKER_EDITABLE_BINDINGS = new Set(['kv_namespace', 'r2_bucket', 'd1']);
+// 可由「编辑绑定」新增/移除的类型：KV / R2 / D1 资源绑定与 Service / Queue；其它绑定（含 Secret、明文变量等）原样保留
+const WORKER_EDITABLE_BINDINGS = new Set(['kv_namespace', 'r2_bucket', 'd1', 'service', 'queue']);
 function workerBindingTarget(bd) {
   return bd.namespace_id || bd.bucket_name || bd.database_id
     || bd.service || bd.class_name || bd.dataset || bd.queue_name
@@ -313,7 +313,7 @@ function bindWorkerInfo({ acc, editor, name, st, bindings, secrets, crons }) {
     <div class="toolbar" style="margin-top:14px">
       <button class="btn" id="w-vars">编辑明文变量</button>
       <button class="btn" id="w-bindings">编辑绑定</button>
-      <span class="dim">KV / R2 / D1 绑定可在这里新增或移除；明文变量与密钥分别管理</span>
+      <span class="dim">KV / R2 / D1 / Service / Queue 绑定可在这里新增或移除；明文变量与密钥分别管理</span>
     </div>
   </div>`;
   applyWriteGuards(editor);
@@ -520,21 +520,25 @@ function bindWorkerInfo({ acc, editor, name, st, bindings, secrets, crons }) {
   });
 }
 
-// --- 绑定编辑器：新增/移除 KV / R2 / D1 资源绑定；保存时提交完整 bindings 数组 ---
+// --- 绑定编辑器：新增/移除 KV / R2 / D1 / Service / Queue 绑定；保存时提交完整 bindings 数组 ---
 function openWorkerBindings({ acc, editor, name, bindings, reload }) {
   const EDITABLE_TYPES = [
     ['kv_namespace', 'KV 命名空间'],
     ['r2_bucket', 'R2 存储桶'],
     ['d1', 'D1 数据库'],
+    ['service', 'Worker 服务（Service Binding）'],
+    ['queue', '队列（Queue）'],
   ];
   editor.innerHTML = `<div class="card">${loadingState('读取可绑定的资源…')}</div>`;
   editor.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
   (async () => {
-    const [kvR, r2R, d1R] = await Promise.all([
+    const [kvR, r2R, d1R, scriptsR, queuesR] = await Promise.all([
       cf('GET', `${acc}/storage/kv/namespaces`).catch((e) => ({ __err: e })),
       cf('GET', `${acc}/r2/buckets`).catch((e) => ({ __err: e })),
       cf('GET', `${acc}/d1/database`).catch((e) => ({ __err: e })),
+      cf('GET', `${acc}/workers/scripts`).catch((e) => ({ __err: e })),
+      cf('GET', `${acc}/queues`).catch((e) => ({ __err: e })),
     ]);
     const resources = {
       kv_namespace: kvR.__err
@@ -546,6 +550,12 @@ function openWorkerBindings({ acc, editor, name, bindings, reload }) {
       d1: d1R.__err
         ? { ok: false, err: d1R.__err.message, items: [] }
         : { ok: true, err: '', items: (d1R.result || []).map((d) => ({ value: d.uuid, label: `${d.name}（${d.uuid}）` })) },
+      service: scriptsR.__err
+        ? { ok: false, err: scriptsR.__err.message, items: [] }
+        : { ok: true, err: '', items: (scriptsR.result || []).map((w) => ({ value: w.id, label: w.id })) },
+      queue: queuesR.__err
+        ? { ok: false, err: queuesR.__err.message, items: [] }
+        : { ok: true, err: '', items: (queuesR.result || []).map((q) => ({ value: q.queue_name, label: `${q.queue_name}（${q.queue_id || q.queue_name}）` })) },
     };
 
     // 深拷贝当前绑定：编辑期间不改动原数组；保存前全部在 next 上操作
@@ -553,8 +563,8 @@ function openWorkerBindings({ acc, editor, name, bindings, reload }) {
 
     editor.innerHTML = `<div class="card">
       <h2>${esc(name)} · 资源绑定</h2>
-      <p class="hint">新增或移除 KV 命名空间 / R2 存储桶 / D1 数据库绑定。保存时会提交完整 bindings 数组：
-        其它类型绑定（明文变量、Secret、Service、Durable Object 等）原样保留；移除绑定后脚本读取它会得到 undefined（需重新部署新版本生效）。</p>
+      <p class="hint">新增或移除 KV 命名空间 / R2 存储桶 / D1 数据库 / Worker 服务（Service Binding）/ 队列（Queue）绑定。保存时会提交完整 bindings 数组：
+        其它类型绑定（明文变量、Secret、Durable Object 等）原样保留；移除绑定后脚本读取它会得到 undefined（需重新部署新版本生效）。</p>
       <div class="inline-form" style="margin:12px 0">
         <div><label>绑定类型</label><select id="wb-type">${EDITABLE_TYPES.map(([k, label]) =>
           `<option value="${k}">${label}</option>`).join('')}</select></div>
@@ -635,7 +645,9 @@ function openWorkerBindings({ acc, editor, name, bindings, reload }) {
       if (!target) return toast('请选择目标资源（若列表为空，请检查 Token 的读取权限）', true);
       if (type === 'kv_namespace') next.push({ type, name: varName, namespace_id: target });
       else if (type === 'r2_bucket') next.push({ type, name: varName, bucket_name: target });
-      else next.push({ type: 'd1', name: varName, database_id: target });
+      else if (type === 'd1') next.push({ type: 'd1', name: varName, database_id: target });
+      else if (type === 'service') next.push({ type: 'service', name: varName, service: target, environment: 'production' });
+      else next.push({ type: 'queue', name: varName, queue_name: target });
       document.getElementById('wb-name').value = '';
       renderList();
       toast(`已加入待保存列表：${varName}`);
