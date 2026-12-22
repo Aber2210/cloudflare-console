@@ -137,6 +137,12 @@ export const WRITE_RULES = [
   // ---- SSL / 设置 / 防火墙 / Email 路由 ----
   ['[data-set]', null],
   ['[data-toggle]', null],
+  ['#hsts-enabled', null],
+  ['#hsts-sub', null],
+  ['#hsts-preload', null],
+  ['#hsts-nosniff', null],
+  ['#hsts-age', null],
+  ['#set-hsts-save', null],
   ['#f-add', null],
   ['[data-fw-edit]', null],
   ['[data-fw-del]', null],

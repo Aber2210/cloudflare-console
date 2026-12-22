@@ -7,6 +7,27 @@ const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0
 const seen = [];
 // DNSSEC 状态（按 zone id）：启用/禁用后要能读回
 const DNSSEC = new Map();
+// Zone 设置状态（按 zone id）：TLS 扩展字段与 HSTS 嵌套对象都要能改了再读回
+const SETTINGS_STATE = new Map();
+const settingsOf = (zid) => {
+  if (!SETTINGS_STATE.has(zid)) {
+    SETTINGS_STATE.set(zid, [
+      { id: 'ssl', value: 'full' },
+      { id: 'always_use_https', value: 'on' },
+      { id: 'security_level', value: 'medium' },
+      { id: 'automatic_https_rewrites', value: 'on' },
+      { id: 'development_mode', value: 'off' },
+      { id: 'min_tls_version', value: '1.2' },
+      { id: 'tls_1_3', value: 'on' },
+      { id: 'opportunistic_encryption', value: 'off' },
+      {
+        id: 'security_header',
+        value: { strict_transport_security: { enabled: false, max_age: 0, include_subdomains: false, preload: false, nosniff: false } },
+      },
+    ]);
+  }
+  return SETTINGS_STATE.get(zid);
+};
 
 const stub = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://stub');
@@ -274,20 +295,36 @@ const stub = http.createServer((req, res) => {
     }
     return sendJson(200, { success: true, result: { id: zid } });
   }
-  // ---- Zone 设置（批量改 SSL / 开发模式等）----
-  if (/^\/client\/v4\/zones\/[a-f0-9]{32}\/settings\/[a-z_]+$/.test(url.pathname)) {
-    let raw = '';
-    req.on('data', (c) => { raw += c; });
-    req.on('end', () => {
-      const body = raw ? JSON.parse(raw) : {};
-      const setting = url.pathname.split('/').pop();
-      seen.push({ method: 'SETTING-' + req.method, path: url.pathname, body });
+  // ---- Zone 设置（批量改 SSL / 开发模式 / TLS 扩展 / HSTS 嵌套对象；状态化）----
+  {
+    const sm = /^\/client\/v4\/zones\/([a-f0-9]{32})\/settings(?:\/([a-z0-9_]+))?$/.exec(url.pathname);
+    if (sm) {
+      const list = settingsOf(sm[1]);
+      const setting = sm[2] || null;
       if (req.method === 'PATCH') {
-        return sendJson(200, { success: true, result: { id: setting, value: body.value } });
+        let raw = '';
+        req.on('data', (c) => { raw += c; });
+        req.on('end', () => {
+          let body = {};
+          try { body = JSON.parse(raw || '{}'); } catch { /* 按非法处理 */ }
+          seen.push({ method: 'SETTING-PATCH', path: url.pathname, body });
+          const item = setting ? list.find((x) => x.id === setting) : null;
+          if (!item) return sendJson(404, { success: false, errors: [{ code: 1004, message: 'setting not found' }] });
+          if (!body || !('value' in body)) {
+            return sendJson(400, { success: false, errors: [{ code: 1004, message: 'missing value' }] });
+          }
+          item.value = body.value;
+          return sendJson(200, { success: true, result: { ...item, modified_on: new Date().toISOString() } });
+        });
+        return;
       }
-      return sendJson(200, { success: true, result: { id: setting, value: 'full' } });
-    });
-    return;
+      if (setting) {
+        const item = list.find((x) => x.id === setting);
+        if (!item) return sendJson(404, { success: false, errors: [{ code: 1004, message: 'setting not found' }] });
+        return sendJson(200, { success: true, result: item });
+      }
+      return sendJson(200, { success: true, result: list });
+    }
   }
   // ---- 证书包（告警：证书到期）----
   if (/^\/client\/v4\/zones\/[a-z0-9]{32}\/ssl\/certificate_packs$/.test(url.pathname)) {

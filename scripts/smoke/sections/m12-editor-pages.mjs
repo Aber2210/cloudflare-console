@@ -290,6 +290,16 @@ export async function run() {
     const ds2 = await (await fetch(dnssecUrl, { headers: ed })).json();
     check('禁用 DNSSEC 后读回 disabled',
       dsOff.status === 200 && ds2.result?.status === 'disabled', `${dsOff.status} ${ds2.result?.status}`);
+
+    // Zone 设置写端点（TLS/HSTS 等）不在任何写区域里（管理员专属）：editor 即便有 dns 也改不了
+    await setAreas(['dns']);
+    const edSet = await fetch(`${base}/api/cf/${accId}/zones/${Z1}/settings/min_tls_version`, {
+      method: 'PATCH', headers: ed, body: JSON.stringify({ value: '1.3' }),
+    });
+    const edSetBody = await edSet.json();
+    check('editor 不能改 Zone 设置（TLS/HSTS 属管理员专属，fail-closed）',
+      edSet.status === 403 && /不属于任何已授权区域/.test(edSetBody.error || ''),
+      `${edSet.status} ${edSetBody.error}`);
   }
 
 

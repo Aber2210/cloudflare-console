@@ -45,6 +45,28 @@ const dnssecOf = (zid) => {
   return DNSSEC.get(zid);
 };
 
+// Zone 设置：状态化（TLS 扩展与 HSTS 嵌套对象都要能改了再读回）
+const ZONE_SETTINGS = new Map();
+const defaultZoneSettings = () => [
+  { id: 'ssl', value: 'full', editable: true },
+  { id: 'always_use_https', value: 'on', editable: true },
+  { id: 'security_level', value: 'medium', editable: true },
+  { id: 'automatic_https_rewrites', value: 'on', editable: true },
+  { id: 'development_mode', value: 'off', editable: true },
+  { id: 'min_tls_version', value: '1.2', editable: true },
+  { id: 'tls_1_3', value: 'on', editable: true },
+  { id: 'opportunistic_encryption', value: 'off', editable: true },
+  {
+    id: 'security_header',
+    value: { strict_transport_security: { enabled: false, max_age: 0, include_subdomains: false, preload: false, nosniff: false } },
+    editable: true,
+  },
+];
+const settingsOf = (zid) => {
+  if (!ZONE_SETTINGS.has(zid)) ZONE_SETTINGS.set(zid, defaultZoneSettings());
+  return ZONE_SETTINGS.get(zid);
+};
+
 // Worker 的定时触发器：GET 要能读到、PUT 要能改，否则界面永远显示"未配置"
 const SCHEDULES = new Map([['demo-worker', [{ cron: '*/5 * * * *' }]]]);
 
@@ -249,7 +271,7 @@ const server = http.createServer((req, res) => {
     [new RegExp(`^/client/v4/zones/${Z32}/email/routing/rules$`), ['GET', 'POST']],
     [new RegExp(`^/client/v4/zones/${Z32}/email/routing/rules/catch_all$`), ['GET', 'PUT']],
     [new RegExp(`^/client/v4/zones/${Z32}/settings$`), ['GET']],
-    [new RegExp(`^/client/v4/zones/${Z32}/settings/[a-z_]+$`), ['GET', 'PATCH']],
+    [new RegExp(`^/client/v4/zones/${Z32}/settings/[a-z0-9_]+$`), ['GET', 'PATCH']],
     [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/storage/kv/namespaces$`), ['GET', 'POST']],
     [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/email/routing/addresses$`), ['GET', 'POST']],
     [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/email/routing/addresses/[^/]+$`), ['GET', 'DELETE']],
@@ -873,27 +895,33 @@ const server = http.createServer((req, res) => {
       return;
     }
   }
-  if (/\/zones\/[a-f0-9]{32}\/settings(\/[a-z_]+)?$/.test(url.pathname)) {
+  if (/\/zones\/[a-f0-9]{32}\/settings(\/[a-z0-9_]+)?$/.test(url.pathname)) {
+    const zid = url.pathname.split('/')[4];
+    const list = settingsOf(zid);
+    const sid = (/\/settings\/([a-z0-9_]+)$/.exec(url.pathname) || [])[1] || null;
     if (req.method === 'PATCH') {
       let raw = '';
       req.on('data', (c) => { raw += c; });
-      req.on('end', () => send(200, { success: true, result: JSON.parse(raw || '{}') }));
+      req.on('end', () => {
+        let body = {};
+        try { body = JSON.parse(raw || '{}'); } catch { /* 按非法处理 */ }
+        const item = sid ? list.find((x) => x.id === sid) : null;
+        if (!item) return send(404, { success: false, errors: [{ code: 1004, message: 'setting not found' }] });
+        if (!body || !('value' in body)) {
+          return send(400, { success: false, errors: [{ code: 1004, message: 'missing value' }] });
+        }
+        item.value = body.value;
+        return send(200, { success: true, result: { ...item, modified_on: new Date().toISOString() } });
+      });
       return;
     }
     // 集合端点返回数组，单项端点返回对象（与官方 API 一致）
-    if (/\/settings$/.test(url.pathname)) {
-      return send(200, {
-        success: true,
-        result: [
-          { id: 'ssl', value: 'full' },
-          { id: 'always_use_https', value: 'on' },
-          { id: 'security_level', value: 'medium' },
-          { id: 'automatic_https_rewrites', value: 'on' },
-          { id: 'development_mode', value: 'off' },
-        ],
-      });
+    if (sid) {
+      const item = list.find((x) => x.id === sid);
+      if (!item) return send(404, { success: false, errors: [{ code: 1004, message: 'setting not found' }] });
+      return send(200, { success: true, result: item });
     }
-    return send(200, { success: true, result: { id: 'ssl', value: 'full' } });
+    return send(200, { success: true, result: list });
   }
   // Email Routing 必须是状态化的：规则/兜底/目标地址都要能"改了再读回"，
   // 否则界面上的"已更新"与"列表没变"可以同时成立（这个桩以前只回一个固定对象，

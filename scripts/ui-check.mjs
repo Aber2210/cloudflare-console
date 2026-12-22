@@ -1758,6 +1758,104 @@ try {
       } else console.log('DNSSEC 管理: 正常');
     }
 
+    // ===== SSL/TLS 设置扩展：最低 TLS / TLS 1.3 / 机会性加密 / HSTS 嵌套对象 =====
+    {
+      await evaluate(`location.hash = '#/tls'`);
+      let tlsReady = false;
+      for (let i = 0; i < 32; i++) {
+        await sleep(250);
+        tlsReady = await evaluate(`!!document.getElementById('set-mintls') && !!document.getElementById('set-hsts-save')`);
+        if (tlsReady) break;
+      }
+      if (!tlsReady) {
+        errors.push('TLS 页扩展设置表单没有渲染（min_tls_version / tls_1_3 / HSTS）');
+      } else {
+        const tlsFlow = await evaluate(`(async () => {
+          const waitFor = async (fn, ms = 6000) => {
+            for (let i = 0; i < ms / 150; i++) {
+              const v = fn();
+              if (v) return v;
+              await new Promise((r) => setTimeout(r, 150));
+            }
+            return null;
+          };
+          const zid = 'c'.repeat(32);
+          const zSel = document.getElementById('s-zone');
+          if (zSel && zSel.value !== zid && [...zSel.options].some((o) => o.value === zid)) {
+            zSel.value = zid;
+            zSel.dispatchEvent(new Event('change'));
+          }
+          const mintls = await waitFor(() => document.getElementById('set-mintls'));
+          const tls13 = await waitFor(() => document.getElementById('set-tls13'));
+          const hstsSave = await waitFor(() => document.getElementById('set-hsts-save'));
+          if (!mintls || !tls13 || !hstsSave) return { err: 'missing-controls' };
+          const hasOe = !!document.querySelector('[data-toggle="opportunistic_encryption"]');
+          mintls.value = '1.3';
+          document.querySelector('[data-set="min_tls_version"]').click();
+          const mintlsBack = await waitFor(() => {
+            const el = document.getElementById('set-mintls');
+            const b = document.querySelector('[data-set="min_tls_version"]');
+            return el && el.value === '1.3' && b && !b.disabled ? el : null;
+          });
+          const t3 = document.getElementById('set-tls13');
+          t3.value = 'off';
+          document.querySelector('[data-set="tls_1_3"]').click();
+          const tls13Back = await waitFor(() => {
+            const el = document.getElementById('set-tls13');
+            const b = document.querySelector('[data-set="tls_1_3"]');
+            return el && el.value === 'off' && b && !b.disabled ? el : null;
+          });
+          const hs = await waitFor(() => document.getElementById('set-hsts-save'));
+          document.getElementById('hsts-enabled').checked = true;
+          document.getElementById('hsts-sub').checked = true;
+          document.getElementById('hsts-nosniff').checked = true;
+          document.getElementById('hsts-age').value = '15552000';
+          hs.click();
+          const hstsBack = await waitFor(() => {
+            const en = document.getElementById('hsts-enabled');
+            const age = document.getElementById('hsts-age');
+            const b = document.getElementById('set-hsts-save');
+            return en && en.checked && age && age.value === '15552000' && b && !b.disabled ? en : null;
+          });
+          const t = localStorage.getItem('cf_token');
+          const acc = (await (await fetch('/api/accounts', { headers: { Authorization: 'Bearer ' + t } })).json()).accounts[0];
+          const r = await (await fetch('/api/cf/' + acc.id + '/zones/' + zid + '/settings',
+            { headers: { Authorization: 'Bearer ' + t } })).json();
+          const map = Object.fromEntries((r.result || []).map((s) => [s.id, s.value]));
+          const hsts = map.security_header && map.security_header.strict_transport_security;
+          return {
+            hasOe,
+            mintls: !!mintlsBack, tls13: !!tls13Back, hsts: !!hstsBack,
+            api: {
+              mintls: map.min_tls_version, tls13: map.tls_1_3, oe: map.opportunistic_encryption,
+              hsts: hsts && {
+                enabled: hsts.enabled, max_age: hsts.max_age,
+                sub: hsts.include_subdomains, nosniff: hsts.nosniff,
+              },
+            },
+          };
+        })()`);
+        console.log('TLS 设置扩展:', JSON.stringify(tlsFlow));
+        if (tlsFlow.err) errors.push(`TLS 设置扩展流程中断（${tlsFlow.err}）`);
+        else if (!tlsFlow.hasOe) errors.push('TLS 页缺少机会性加密开关');
+        else if (!tlsFlow.mintls || tlsFlow.api.mintls !== '1.3') {
+          errors.push(`min_tls_version 保存后读回不对（${tlsFlow.api.mintls}）`);
+        } else if (!tlsFlow.tls13 || tlsFlow.api.tls13 !== 'off') {
+          errors.push(`tls_1_3 保存后读回不对（${tlsFlow.api.tls13}）`);
+        } else if (!tlsFlow.hsts || !tlsFlow.api.hsts || tlsFlow.api.hsts.enabled !== true
+          || tlsFlow.api.hsts.max_age !== 15552000 || tlsFlow.api.hsts.sub !== true
+          || tlsFlow.api.hsts.nosniff !== true) {
+          errors.push(`HSTS 没有按嵌套对象形状落库（${JSON.stringify(tlsFlow.api.hsts)}）`);
+        } else console.log('TLS 设置扩展: 正常');
+      }
+      // 回到 DNS 页：后续筛选/分页/批量断言仍在 DNS 页上进行
+      await evaluate(`location.hash = '#/dns/${'c'.repeat(32)}'`);
+      for (let i = 0; i < 40; i++) {
+        await sleep(250);
+        if (await evaluate(`!!document.getElementById('d-filter-type')`)) break;
+      }
+    }
+
     // ===== DNS 筛选：类型 / 名称（都走服务端查询参数）=====
     {
       // 注意：每次筛选都会整页重渲染，旧的 DOM 句柄随即脱离文档——赋值要用**重新查到**的元素，
@@ -2444,6 +2542,32 @@ try {
     console.log('editor · 缓存页:', JSON.stringify(cacheState));
     if (cacheState.all === false) errors.push('editor 未被授权 cache，却仍能点 Purge Everything');
     if (cacheState.files === false) errors.push('editor 未被授权 cache，却仍能点「清除指定内容」');
+
+    // SSL/TLS 设置页：settings 写端点不在任何写区域里（管理员专属）；
+    // 该页是 load 后局部 innerHTML 重绘，必须自己过 applyWriteGuards，扩展表单控件也要置灰
+    await evaluate(`location.hash = '#/tls'`);
+    let tlsEd = null;
+    for (let i = 0; i < 32; i++) {
+      await sleep(250);
+      tlsEd = await evaluate(`(() => {
+        const pick = (el) => el ? { dis: !!el.disabled, locked: el.classList.contains('is-locked'), title: el.title || '' } : null;
+        const save = document.getElementById('set-hsts-save');
+        if (!save) return null;
+        return {
+          save: pick(save),
+          btn: pick(document.querySelector('[data-set]')),
+          age: pick(document.getElementById('hsts-age')),
+          toggle: pick(document.querySelector('[data-toggle]')),
+        };
+      })()`);
+      if (tlsEd) break;
+    }
+    console.log('editor · TLS 页:', JSON.stringify(tlsEd));
+    if (!tlsEd) errors.push('editor 的 TLS 设置表单没有渲染（前置失败，置灰断言不可信）');
+    else if (!tlsEd.save || !tlsEd.save.dis) errors.push('editor 未被授权修改设置，却仍能点「保存 HSTS」');
+    else if (!tlsEd.btn || !tlsEd.btn.dis) errors.push('editor 未被授权修改设置，却仍能点「应用」');
+    else if (!tlsEd.toggle || !tlsEd.toggle.dis) errors.push('editor 未被授权修改设置，却仍能点开关');
+    else if (tlsEd.age && !tlsEd.age.dis) errors.push('editor 未被授权修改设置，HSTS max_age 输入框却可编辑');
 
     // 自助操作不能被误伤：改自己的密码必须可点
     await evaluate(`location.hash = '#/settings'`);

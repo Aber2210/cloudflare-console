@@ -140,6 +140,25 @@ async function checkReadOnly(ctx) {
       `status=${r.status} 摘要字段=${extra.length}/6`);
   }
 
+  // TLS 扩展设置：面板从 /settings 集合读取 min_tls_version / tls_1_3 / opportunistic_encryption 与嵌套的 security_header
+  const settings = await api(`/zones/${zone.id}/settings`);
+  if (settings.status === 403) {
+    record('Zone 设置集合可读（TLS 扩展 / HSTS 形状）', 'skip', '403（令牌无该权限）');
+  } else if (settings.status !== 200) {
+    record('Zone 设置集合可读（TLS 扩展 / HSTS 形状）', 'fail', String(settings.status));
+  } else {
+    const list = (settings.body && settings.body.result) || [];
+    const sm = Object.fromEntries((Array.isArray(list) ? list : []).map((s) => [s.id, s.value]));
+    const hsts = sm.security_header && typeof sm.security_header === 'object'
+      && sm.security_header.strict_transport_security;
+    const okShape = typeof sm.min_tls_version === 'string' && typeof sm.tls_1_3 === 'string'
+      && typeof sm.opportunistic_encryption === 'string'
+      && hsts && typeof hsts === 'object' && 'enabled' in hsts && 'max_age' in hsts;
+    record('Zone 设置集合形状（min_tls_version / tls_1_3 / OE / HSTS 嵌套对象）',
+      okShape ? 'ok' : 'fail',
+      `min_tls=${sm.min_tls_version} tls1.3=${sm.tls_1_3} oe=${sm.opportunistic_encryption} hsts=${hsts ? 'object' : typeof sm.security_header}`);
+  }
+
   if (ctx.accountId) {
     const kv = await api(`/accounts/${ctx.accountId}/storage/kv/namespaces?per_page=5`);
     record('KV 命名空间可读', kv.status === 200 ? 'ok' : 'fail', String(kv.status));

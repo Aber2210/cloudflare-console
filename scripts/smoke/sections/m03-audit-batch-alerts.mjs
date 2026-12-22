@@ -167,6 +167,42 @@ export async function run() {
     batchAudit.matched >= 1 && typeof batchAudit.entries[0].zoneCount === 'number'
       && batchAudit.entries[0].user === 'tester');
 
+  // == 13b. Zone TLS 设置扩展（最低 TLS / TLS 1.3 / 机会性加密 / HSTS 嵌套对象）
+  const zset = (p) => `${BASE}/api/cf/${accId}/zones/${ZA}/settings${p || ''}`;
+  const setList = await (await fetch(zset(), { headers: authH })).json();
+  const setMap = Object.fromEntries((setList.result || []).map((s) => [s.id, s.value]));
+  const hsts0 = setMap.security_header && setMap.security_header.strict_transport_security;
+  check('设置集合含 TLS 扩展字段与 HSTS 嵌套对象',
+    setList.success === true && typeof setMap.min_tls_version === 'string'
+      && typeof setMap.tls_1_3 === 'string' && setMap.opportunistic_encryption === 'off'
+      && hsts0 && typeof hsts0 === 'object' && hsts0.enabled === false,
+    JSON.stringify(Object.keys(setMap)));
+  const hstsVal = {
+    strict_transport_security: {
+      enabled: true, max_age: 15552000, include_subdomains: true, preload: false, nosniff: true,
+    },
+  };
+  const hstsPatch = await fetch(zset('/security_header'), {
+    method: 'PATCH', headers: authH, body: JSON.stringify({ value: hstsVal }),
+  });
+  const hstsAfter = await (await fetch(zset('/security_header'), { headers: authH })).json();
+  check('HSTS 嵌套对象 PATCH 后按原形状读回',
+    hstsPatch.status === 200
+      && JSON.stringify(hstsAfter.result?.value) === JSON.stringify(hstsVal),
+    JSON.stringify(hstsAfter.result?.value));
+  const tlsPatch = await fetch(zset('/min_tls_version'), {
+    method: 'PATCH', headers: authH, body: JSON.stringify({ value: '1.3' }),
+  });
+  const tls13Patch = await fetch(zset('/tls_1_3'), {
+    method: 'PATCH', headers: authH, body: JSON.stringify({ value: 'zrt' }),
+  });
+  const tlsAgain = await (await fetch(zset(), { headers: authH })).json();
+  const tlsMap = Object.fromEntries((tlsAgain.result || []).map((s) => [s.id, s.value]));
+  check('min_tls_version / tls_1_3 更新后集合读回新值',
+    tlsPatch.status === 200 && tls13Patch.status === 200
+      && tlsMap.min_tls_version === '1.3' && tlsMap.tls_1_3 === 'zrt',
+    JSON.stringify({ min: tlsMap.min_tls_version, tls13: tlsMap.tls_1_3 }));
+
 
   console.log('\n== 14. 告警规则与 Webhook ==');
   const mkRule = async (body) => fetch(`${BASE}/api/alerts`, {
