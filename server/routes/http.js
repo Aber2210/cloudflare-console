@@ -37,7 +37,7 @@ const PROXY_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
 /** /metrics 的指标快照（只取聚合规模，不含域名/凭据名） */
 function metricsBody() {
   let ready = false;
-  try { fs.accessSync(store.DATA_DIR, fs.constants.R_OK | fs.constants.W_OK); ready = probeSnapshot().ok; } catch { ready = false; }
+  try { fs.accessSync(store.DATA_DIR, fs.constants.R_OK | fs.constants.W_OK); ready = probe.probeSnapshot().ok; } catch { ready = false; }
   let accounts = 0;
   let users = 0;
   let alertsEnabled = 0;
