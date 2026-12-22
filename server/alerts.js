@@ -11,7 +11,8 @@ const store = require('./store');
 const { cfCall, cfRequest } = require('./cf');
 const { zoneDailyQuery, assertGraphqlOk } = require('./graphql');
 const { randomId } = require('./crypto');
-const { envInt, monoMs, mapLimitStrict } = require('./util');
+const { envInt, mapLimitStrict } = require('./util');
+const { createLease } = require('./lease');
 const {
   deliver, scheduleRetry, pendingRetryInfo, assertWebhookUrl, ALERT_RETRY_MAX, ALERT_RETRY_BASE_MS,
 } = require('./alert-webhook');
@@ -371,28 +372,17 @@ async function evaluateRule(rule, { force = false } = {}) {
 //     超时 + Webhook 超时）应当明显小于租约，否则健康但慢的运行会被判死。
 const ALERT_LEASE_MS = Math.max(30 * 60 * 1000, 3 * ALERT_INTERVAL);
 const LEASE_MS = ALERT_LEASE_MS;
-let running = false;
-let runningSince = 0;      // 单调毫秒（只用于租约判定）
-let runningStartedAt = 0;  // 墙钟毫秒（只用于告诉用户"已经等了多久"）
-let leaseSeq = 0;
+const runLease = createLease('alerts');
 let lastRunAt = null;
 let timer = null;
 
 async function runOnce({ ruleId = null, force = false } = {}) {
-  if (running) {
-    const age = monoMs() - runningSince;
-    if (age < LEASE_MS) {
-      // F15：把开始时间带出去，路由层据此回 409 并告诉用户已经等了多久
-      return { busy: true, startedAt: runningStartedAt, rules: [] };
-    }
-    console.error(
-      `[alerts] stale lease released (owner=${leaseSeq}, age=${Math.round(age / 1000)}s)，强制释放互斥锁`
-    );
+  const got = runLease.tryAcquire(LEASE_MS);
+  if (got.busy) {
+    // F15：把开始时间带出去，路由层据此回 409 并告诉用户已经等了多久
+    return { busy: true, startedAt: got.startedAt, rules: [] };
   }
-  const mine = ++leaseSeq;
-  running = true;
-  runningSince = monoMs();
-  runningStartedAt = Date.now();
+  const mine = got.token;
   lastRunAt = new Date().toISOString();
   const results = [];
   try {
@@ -408,12 +398,8 @@ async function runOnce({ ruleId = null, force = false } = {}) {
       }
     }
   } finally {
-    // R2-5：只有当前持有者才能解锁。被接管的旧任务走到这里时 leaseSeq 已经是别人的号。
-    if (leaseSeq === mine) {
-      running = false;
-      runningSince = 0;
-      runningStartedAt = 0;
-    }
+    // R2-5：只有当前持有者才能解锁。被接管的旧任务走到这里时令牌已经被接管者替换。
+    runLease.release(mine);
   }
   return { busy: false, at: lastRunAt, rules: results };
 }
@@ -436,7 +422,7 @@ function engineInfo() {
   return {
     intervalMs: ALERT_INTERVAL,
     lastRunAt,
-    running,
+    running: runLease.held,
     active: !!timer,
     maxZones: ALERT_MAX_ZONES,
     concurrency: ALERT_CONCURRENCY,

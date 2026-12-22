@@ -17,7 +17,8 @@ const s3 = require('./s3');
 const webdav = require('./webdav');
 const store = require('./store');
 const backup = require('./backup');
-const { httpError, monoMs } = require('./util');
+const { httpError } = require('./util');
+const { createLease } = require('./lease');
 const {
   FILE, AAD_SECRET, AAD_WEBDAV, AAD_PASS, KEY_RE, PASS_ENV, PASS_FILE_ENV, CMD_ENV,
   BUCKET_RE, normalize, checkPrefix,
@@ -271,26 +272,16 @@ function leaseMs(st) {
   const hours = Math.max(1, Number(st && st.intervalHours) || 24);
   return Math.min(Math.max(LEASE_FLOOR_MS, 3 * hours * 3600 * 1000), LEASE_CEIL_MS);
 }
-let running = false;
-let runningSince = 0;   // 单调毫秒
-let leaseSeq = 0;
+const runLease = createLease('autobackup');
 
 async function runOnce(meta = {}) {
   // U07：开头对配置做一次不可变快照，全程只用快照。运行期间管理员可能在界面改了
   // 前缀/目标/桶（updateConfig 会替换 state），若后续上传/淘汰继续读 load() 会出现
   // 「前半段按旧配置加密、后半段按新前缀上传/淘汰」的错位。
   const st = JSON.parse(JSON.stringify(load()));
-  const lease = leaseMs(st);
-  if (running) {
-    const age = monoMs() - runningSince;
-    if (age < lease) throw httpError(409, '已有备份任务在进行，请稍后再试');
-    console.error(
-      `[autobackup] stale lease released (owner=${leaseSeq}, age=${Math.round(age / 1000)}s)，强制释放互斥锁`
-    );
-  }
-  const mine = ++leaseSeq;
-  running = true;
-  runningSince = monoMs();
+  const got = runLease.tryAcquire(leaseMs(st));
+  if (got.busy) throw httpError(409, '已有备份任务在进行，请稍后再试');
+  const mine = got.token;
   const started = Date.now();
   const trigger = meta.trigger || 'manual';
   try {
@@ -353,11 +344,8 @@ async function runOnce(meta = {}) {
     // 配置类问题按 400 返回，上传/网络问题按 502
     throw Object.assign(e, { status: e.status || 502, lastRun: rec });
   } finally {
-    // R2-5：只有当前持有者能解锁——被接管的旧任务结束时 leaseSeq 已经是别人的号。
-    if (leaseSeq === mine) {
-      running = false;
-      runningSince = 0;
-    }
+    // R2-5：只有当前持有者能解锁——被接管的旧任务结束时令牌已经被接管者替换。
+    runLease.release(mine);
   }
 }
 

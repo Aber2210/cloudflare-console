@@ -17,7 +17,8 @@
 const nodeCrypto = require('node:crypto');
 const net = require('node:net');
 const dns = require('node:dns');
-const { envInt, isPrivateAddress, monoMs } = require('./util');
+const { envInt, isPrivateAddress } = require('./util');
+const { createLease } = require('./lease');
 const { postBounded } = require('./pinned-post');
 
 const RAW_URL = String(process.env.LOG_FORWARD_URL || '').trim();
@@ -70,9 +71,7 @@ if (RAW_URL) {
 // ---------- 队列 ----------
 let queue = [];
 let seq = 0;
-let flushing = false;
-let flushingSince = 0;   // 单调毫秒
-let leaseSeq = 0;
+const flushLease = createLease('logforward', { staleNote: '强制释放' });
 // F12：互斥标志的租约时长。超过它视为上一轮已死，强制释放（并留一条带 stale 的日志）。
 // R2-5：max(30min, 3×发送间隔)——间隔是"多久必须发一次"的语义（FLUSH_MS），
 // 单次 flush 的最坏耗时（BATCH 条 × 10s 超时 + 退避）应当明显小于租约。
@@ -168,16 +167,9 @@ async function flush() {
   // 会让 flushing 永久为真，队列再也发不出去，只能重启。
   // R2-5：租约带持有者令牌（leaseSeq）并走单调时钟；被接管的旧 flush 结束时不能
   // 清掉新持有者的锁，否则两个 worker 会同时消费同一个队列（乱序 + 重复投递）。
-  if (flushing) {
-    const age = monoMs() - flushingSince;
-    if (age < LEASE_MS) return;
-    console.error(
-      `[logforward] stale lease released (owner=${leaseSeq}, age=${Math.round(age / 1000)}s)，强制释放`
-    );
-  }
-  const mine = ++leaseSeq;
-  flushing = true;
-  flushingSince = monoMs();
+  const got = flushLease.tryAcquire(LEASE_MS);
+  if (got.busy) return;
+  const mine = got.token;
   try {
     const resolved = await ensureTarget();
     if (resolved) {
@@ -226,10 +218,7 @@ async function flush() {
   } catch (e) {
     lastError = e.message;
   } finally {
-    if (leaseSeq === mine) {
-      flushing = false;
-      flushingSince = 0;
-    }
+    flushLease.release(mine);
   }
 }
 
