@@ -19,6 +19,7 @@ import {
   errorBox,
   confirmDanger,
   askText,
+  applyWriteGuards,
 } from '../core.js';
 import { layout, setView, epoch, bindRetry } from '../shell.js';
 
@@ -257,18 +258,23 @@ function bindWorkerListActions({ acc, ctx, editor }) {
   });
 }
 
-// --- 详情面板：运行配置、版本历史 / 回滚、Cron、明文变量、Secrets ---
-function bindWorkerInfo({ acc, editor, name, st, bindings, secrets, crons }) {
-  const TYPE_LABEL = {
-    kv_namespace: 'KV', r2_bucket: 'R2', d1: 'D1', plain_text: '变量',
-    secret_text: '密钥', service: 'Service', durable_object_namespace: 'Durable Object',
-    analytics_engine_dataset: 'Analytics', queue: 'Queue', wasm_module: 'WASM',
-    text_blob: 'Text', inherit: 'Inherit',
-  };
-  const target = (bd) => bd.namespace_id || bd.bucket_name || bd.database_id
+// --- 绑定类型与目标展示（运行配置显示与绑定编辑器共用） ---
+const WORKER_BINDING_TYPE_LABEL = {
+  kv_namespace: 'KV', r2_bucket: 'R2', d1: 'D1', plain_text: '变量',
+  secret_text: '密钥', service: 'Service', durable_object_namespace: 'Durable Object',
+  analytics_engine_dataset: 'Analytics', queue: 'Queue', wasm_module: 'WASM',
+  text_blob: 'Text', inherit: 'Inherit',
+};
+// 可由「编辑绑定」新增/移除的类型：只覆盖最常用的三种资源绑定，其它绑定（含 Secret）原样保留
+const WORKER_EDITABLE_BINDINGS = new Set(['kv_namespace', 'r2_bucket', 'd1']);
+function workerBindingTarget(bd) {
+  return bd.namespace_id || bd.bucket_name || bd.database_id
     || bd.service || bd.class_name || bd.dataset || bd.queue_name
     || (bd.type === 'plain_text' ? bd.text : '') || '-';
+}
 
+// --- 详情面板：运行配置、版本历史 / 回滚、Cron、明文变量、绑定、Secrets ---
+function bindWorkerInfo({ acc, editor, name, st, bindings, secrets, crons }) {
   editor.innerHTML = `<div class="card">
     <h2>${esc(name)} · 运行配置</h2>
     <div class="kv-line"><span>兼容日期</span><b class="mono">${esc(st.compatibility_date || '未设置')}</b></div>
@@ -280,8 +286,8 @@ function bindWorkerInfo({ acc, editor, name, st, bindings, secrets, crons }) {
       <thead><tr><th>变量名</th><th>类型</th><th>目标资源</th></tr></thead>
       <tbody>${bindings.map((bd) => `<tr>
         <td class="mono">${esc(bd.name)}</td>
-        <td><span class="badge info">${esc(TYPE_LABEL[bd.type] || bd.type)}</span></td>
-        <td class="mono dim">${esc(String(target(bd)).slice(0, 60))}</td>
+        <td><span class="badge info">${esc(WORKER_BINDING_TYPE_LABEL[bd.type] || bd.type)}</span></td>
+        <td class="mono dim">${esc(String(workerBindingTarget(bd)).slice(0, 60))}</td>
       </tr>`).join('')}</tbody></table></div>`
       : '<div class="dim">该脚本没有绑定任何资源</div>'}
 
@@ -306,9 +312,11 @@ function bindWorkerInfo({ acc, editor, name, st, bindings, secrets, crons }) {
 
     <div class="toolbar" style="margin-top:14px">
       <button class="btn" id="w-vars">编辑明文变量</button>
-      <span class="dim">KV/R2/D1 等资源绑定保持不变；密钥需单独管理</span>
+      <button class="btn" id="w-bindings">编辑绑定</button>
+      <span class="dim">KV / R2 / D1 绑定可在这里新增或移除；明文变量与密钥分别管理</span>
     </div>
   </div>`;
+  applyWriteGuards(editor);
 
   const reload = () => {
     const btn = document.querySelector(`[data-w-info="${name}"]`);
@@ -472,6 +480,10 @@ function bindWorkerInfo({ acc, editor, name, st, bindings, secrets, crons }) {
     editor.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
+  document.getElementById('w-bindings').onclick = () => {
+    openWorkerBindings({ acc, editor, name, bindings, reload });
+  };
+
   document.getElementById('w-secret-add').onclick = async () => {
     const sName = await askText({
       title: '新增 Secret', label: 'Secret 名称（字母、数字、下划线）', confirmLabel: '下一步',
@@ -505,6 +517,147 @@ function bindWorkerInfo({ acc, editor, name, st, bindings, secrets, crons }) {
       toast('Secret 已删除');
       reload();
     } catch (e) { toast(e.message, true); }
+  });
+}
+
+// --- 绑定编辑器：新增/移除 KV / R2 / D1 资源绑定；保存时提交完整 bindings 数组 ---
+function openWorkerBindings({ acc, editor, name, bindings, reload }) {
+  const EDITABLE_TYPES = [
+    ['kv_namespace', 'KV 命名空间'],
+    ['r2_bucket', 'R2 存储桶'],
+    ['d1', 'D1 数据库'],
+  ];
+  editor.innerHTML = `<div class="card">${loadingState('读取可绑定的资源…')}</div>`;
+  editor.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+  (async () => {
+    const [kvR, r2R, d1R] = await Promise.all([
+      cf('GET', `${acc}/storage/kv/namespaces`).catch((e) => ({ __err: e })),
+      cf('GET', `${acc}/r2/buckets`).catch((e) => ({ __err: e })),
+      cf('GET', `${acc}/d1/database`).catch((e) => ({ __err: e })),
+    ]);
+    const resources = {
+      kv_namespace: kvR.__err
+        ? { ok: false, err: kvR.__err.message, items: [] }
+        : { ok: true, err: '', items: (kvR.result || []).map((n) => ({ value: n.id, label: `${n.title || n.id}（${n.id}）` })) },
+      r2_bucket: r2R.__err
+        ? { ok: false, err: r2R.__err.message, items: [] }
+        : { ok: true, err: '', items: ((r2R.result && r2R.result.buckets) || []).map((b) => ({ value: b.name, label: b.name })) },
+      d1: d1R.__err
+        ? { ok: false, err: d1R.__err.message, items: [] }
+        : { ok: true, err: '', items: (d1R.result || []).map((d) => ({ value: d.uuid, label: `${d.name}（${d.uuid}）` })) },
+    };
+
+    // 深拷贝当前绑定：编辑期间不改动原数组；保存前全部在 next 上操作
+    const next = bindings.map((bd) => ({ ...bd }));
+
+    editor.innerHTML = `<div class="card">
+      <h2>${esc(name)} · 资源绑定</h2>
+      <p class="hint">新增或移除 KV 命名空间 / R2 存储桶 / D1 数据库绑定。保存时会提交完整 bindings 数组：
+        其它类型绑定（明文变量、Secret、Service、Durable Object 等）原样保留；移除绑定后脚本读取它会得到 undefined（需重新部署新版本生效）。</p>
+      <div class="inline-form" style="margin:12px 0">
+        <div><label>绑定类型</label><select id="wb-type">${EDITABLE_TYPES.map(([k, label]) =>
+          `<option value="${k}">${label}</option>`).join('')}</select></div>
+        <div><label>变量名</label><input id="wb-name" placeholder="MY_KV" autocomplete="off" /></div>
+        <div style="flex:2"><label>目标资源</label><select id="wb-target" class="mono"></select></div>
+        <div style="flex:0"><button class="btn primary" id="wb-add">加入列表</button></div>
+      </div>
+      <div id="wb-res-err" class="hint"></div>
+      <div class="section-title">待保存的绑定列表（共 <span id="wb-count">0</span> 个）</div>
+      <div id="wb-list"></div>
+      <div class="toolbar" style="margin-top:14px">
+        <button class="btn primary" id="wb-save">保存绑定</button>
+        <button class="btn" id="wb-cancel">返回</button>
+        <span class="dim">保存后需重新部署新版本才会生效</span>
+      </div>
+      <div id="wb-msg"></div>
+    </div>`;
+    applyWriteGuards(editor);
+
+    const typeSel = document.getElementById('wb-type');
+    const targetSel = document.getElementById('wb-target');
+    const resErr = document.getElementById('wb-res-err');
+    const syncTargets = () => {
+      const type = typeSel.value;
+      const res = resources[type] || { ok: true, err: '', items: [] };
+      targetSel.innerHTML = res.items.length
+        ? res.items.map((x) => `<option value="${esc(x.value)}">${esc(x.label)}</option>`).join('')
+        : `<option value="">— ${res.ok ? '该账户暂无可选资源' : '读取失败，请检查 Token 权限'} —</option>`;
+      resErr.textContent = res.ok
+        ? (res.items.length ? '' : '（目标资源列表为空：可先在对应产品页创建，或确认 Token 有读取权限）')
+        : `资源列表读取失败：${res.err}`;
+    };
+    typeSel.onchange = syncTargets;
+    syncTargets();
+
+    const renderList = () => {
+      document.getElementById('wb-count').textContent = String(next.length);
+      const box = document.getElementById('wb-list');
+      box.innerHTML = next.length ? `<div class="table-wrap"><table>
+        <thead><tr><th>变量名</th><th>类型</th><th>目标资源</th><th class="col-actions">操作</th></tr></thead>
+        <tbody>${next.map((bd, i) => `<tr>
+          <td class="mono">${esc(bd.name)}</td>
+          <td><span class="badge info">${esc(WORKER_BINDING_TYPE_LABEL[bd.type] || bd.type)}</span></td>
+          <td class="mono dim">${esc(String(workerBindingTarget(bd)).slice(0, 70))}</td>
+          <td class="col-actions">${WORKER_EDITABLE_BINDINGS.has(bd.type)
+            ? `<button class="btn small danger" data-wb-del="${i}">移除</button>`
+            : '<span class="dim">只读保留</span>'}</td>
+        </tr>`).join('')}</tbody></table></div>`
+        : '<div class="dim">该脚本没有任何绑定</div>';
+      box.querySelectorAll('[data-wb-del]').forEach((b) => b.onclick = async () => {
+        const idx = Number(b.dataset.wbDel);
+        const bd = next[idx];
+        if (!bd) return;
+        const ok = await confirmDanger({
+          title: '移除 Worker 绑定',
+          message: `将从待保存列表移除 <b class="mono">${esc(bd.name)}</b>`
+            + `（${esc(WORKER_BINDING_TYPE_LABEL[bd.type] || bd.type)}）。保存后脚本读取该绑定会得到 undefined。`,
+          confirmLabel: '移除',
+        });
+        if (!ok) return;
+        next.splice(idx, 1);
+        renderList();
+      });
+      applyWriteGuards(editor);
+    };
+    renderList();
+
+    document.getElementById('wb-add').onclick = () => {
+      const type = typeSel.value;
+      const varName = document.getElementById('wb-name').value.trim();
+      const target = targetSel.value;
+      if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(varName)) {
+        return toast('绑定变量名需以字母或下划线开头，仅含字母数字下划线（最多 64 位）', true);
+      }
+      if (next.some((bd) => bd.name === varName)) {
+        return toast(`绑定名 ${varName} 已存在（请先在列表中移除旧的再添加）`, true);
+      }
+      if (!target) return toast('请选择目标资源（若列表为空，请检查 Token 的读取权限）', true);
+      if (type === 'kv_namespace') next.push({ type, name: varName, namespace_id: target });
+      else if (type === 'r2_bucket') next.push({ type, name: varName, bucket_name: target });
+      else next.push({ type: 'd1', name: varName, database_id: target });
+      document.getElementById('wb-name').value = '';
+      renderList();
+      toast(`已加入待保存列表：${varName}`);
+    };
+
+    document.getElementById('wb-cancel').onclick = reload;
+    document.getElementById('wb-save').onclick = async () => {
+      const msg = document.getElementById('wb-msg');
+      const btn = document.getElementById('wb-save');
+      btn.disabled = true; btn.textContent = '保存中…';
+      msg.innerHTML = '';
+      try {
+        await cf('PUT', `${acc}/workers/scripts/${encodeURIComponent(name)}/settings`, { bindings: next });
+        toast('Worker 绑定已保存');
+        reload();
+      } catch (e) {
+        msg.innerHTML = errorBox(e);
+        btn.disabled = false; btn.textContent = '保存绑定';
+      }
+    };
+  })().catch((e) => {
+    editor.innerHTML = errorBox(e);
   });
 }
 

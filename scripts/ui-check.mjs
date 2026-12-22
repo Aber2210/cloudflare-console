@@ -759,6 +759,105 @@ try {
       else console.log('Worker 定时触发器: 读取与修改正常');
     }
 
+    // ===== Worker 资源绑定：新增/移除 KV 绑定，提交完整 bindings 且不丢旧绑定与明文变量 =====
+    await evaluate(`location.hash = '#/workers'`);
+    await sleep(1200);
+    await evaluate(`(() => {
+      const b = document.querySelector('[data-w-info="demo-worker"]');
+      if (b) b.click();
+    })()`);
+    let bindBtn = false;
+    for (let i = 0; i < 20; i++) {
+      await sleep(250);
+      bindBtn = await evaluate(`!!document.getElementById('w-bindings')`);
+      if (bindBtn) break;
+    }
+    if (!bindBtn) errors.push('Worker 运行配置缺少「编辑绑定」入口');
+    else {
+      const added = await evaluate(`(async () => {
+        document.getElementById('w-bindings').click();
+        for (let i = 0; i < 24; i++) {
+          await new Promise((r) => setTimeout(r, 250));
+          if (document.getElementById('wb-type')) break;
+        }
+        const type = document.getElementById('wb-type');
+        const target = document.getElementById('wb-target');
+        if (!type || !target) return { err: 'no-editor' };
+        type.value = 'kv_namespace';
+        type.dispatchEvent(new Event('change'));
+        const opts = [...target.options].map((o) => o.value);
+        document.getElementById('wb-name').value = 'UI_KV';
+        document.getElementById('wb-add').click();
+        await new Promise((r) => setTimeout(r, 200));
+        const listText = (document.getElementById('wb-list') || {}).textContent || '';
+        if (!listText.includes('UI_KV')) return { err: 'not-added', opts };
+        document.getElementById('wb-save').click();
+        for (let i = 0; i < 24; i++) {
+          await new Promise((r) => setTimeout(r, 250));
+          if (!document.getElementById('wb-save') && (document.body.textContent || '').includes('DEMO_KV')) break;
+        }
+        const t = localStorage.getItem('cf_token');
+        const acc = (await (await fetch('/api/accounts', { headers: { Authorization: 'Bearer ' + t } })).json()).accounts[0];
+        const r = await (await fetch('/api/cf/' + acc.id + '/accounts/' + acc.cfAccountId + '/workers/scripts/demo-worker/settings',
+          { headers: { Authorization: 'Bearer ' + t } })).json();
+        const list = (r.result && r.result.bindings) || [];
+        return {
+          opts,
+          names: list.map((x) => x.name),
+          uiKv: list.find((x) => x.name === 'UI_KV'),
+          oldKv: list.find((x) => x.name === 'DEMO_KV'),
+          plain: list.find((x) => x.name === 'API_BASE'),
+        };
+      })()`);
+      if (added.err) errors.push(`Worker 绑定编辑器异常（${added.err}）`);
+      else if (!added.opts || !added.opts.includes('ns-demo')) errors.push(`绑定目标下拉没有列出已有 KV（${JSON.stringify(added.opts)}）`);
+      else if (!added.uiKv || added.uiKv.type !== 'kv_namespace' || added.uiKv.namespace_id !== 'ns-demo') {
+        errors.push(`新增 KV 绑定没有正确落库（${JSON.stringify(added.names)}）`);
+      } else if (!added.oldKv || !added.plain) {
+        errors.push(`保存绑定后原有绑定丢失（${JSON.stringify(added.names)}）`);
+      } else {
+        const removed = await evaluate(`(async () => {
+          document.getElementById('w-bindings').click();
+          for (let i = 0; i < 24; i++) {
+            await new Promise((r) => setTimeout(r, 250));
+            if (document.getElementById('wb-type')) break;
+          }
+          const rows = [...document.querySelectorAll('#wb-list tbody tr')];
+          const row = rows.find((tr) => tr.textContent.includes('UI_KV'));
+          const del = row && row.querySelector('[data-wb-del]');
+          if (!del) return { err: 'no-del' };
+          del.click();
+          for (let i = 0; i < 20; i++) {
+            await new Promise((r) => setTimeout(r, 200));
+            const ok = document.querySelector('[data-modal-ok]');
+            if (ok) { ok.click(); break; }
+          }
+          await new Promise((r) => setTimeout(r, 250));
+          const afterList = (document.getElementById('wb-list') || {}).textContent || '';
+          if (afterList.includes('UI_KV')) return { err: 'not-removed-from-list' };
+          document.getElementById('wb-save').click();
+          for (let i = 0; i < 24; i++) {
+            await new Promise((r) => setTimeout(r, 250));
+            if (!document.getElementById('wb-save') && (document.body.textContent || '').includes('DEMO_KV')) break;
+          }
+          const t = localStorage.getItem('cf_token');
+          const acc = (await (await fetch('/api/accounts', { headers: { Authorization: 'Bearer ' + t } })).json()).accounts[0];
+          const r = await (await fetch('/api/cf/' + acc.id + '/accounts/' + acc.cfAccountId + '/workers/scripts/demo-worker/settings',
+            { headers: { Authorization: 'Bearer ' + t } })).json();
+          const list = (r.result && r.result.bindings) || [];
+          return {
+            names: list.map((x) => x.name),
+            oldKv: !!list.find((x) => x.name === 'DEMO_KV'),
+            oldPlain: !!list.find((x) => x.name === 'API_BASE'),
+          };
+        })()`);
+        if (removed.err) errors.push(`Worker 绑定移除流程异常（${removed.err}）`);
+        else if (removed.names.includes('UI_KV')) errors.push('界面移除后 KV 绑定仍在服务端');
+        else if (!removed.oldKv || !removed.oldPlain) errors.push(`移除一条绑定后其它绑定丢失（${JSON.stringify(removed.names)}）`);
+        else console.log('Worker 绑定编辑: 新增/移除与完整提交正常');
+      }
+    }
+
     // ===== R2 桶配置：生命周期规则与自定义域 =====
     // 这两块最容易"看起来能用"：读到了就渲染，写入是整体替换（PUT），
     // 所以必须验证「加一条不会把老规则顶掉」，而不只是"点了没报错"。
