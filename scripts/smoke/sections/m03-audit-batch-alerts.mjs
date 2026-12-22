@@ -203,6 +203,47 @@ export async function run() {
       && tlsMap.min_tls_version === '1.3' && tlsMap.tls_1_3 === 'zrt',
     JSON.stringify({ min: tlsMap.min_tls_version, tls13: tlsMap.tls_1_3 }));
 
+  // == 13c. Zone 设置扩展（开关 / 选择 / 数值）
+  const zsetW = (id, value) => fetch(zset(`/${id}`), {
+    method: 'PATCH', headers: authH, body: JSON.stringify({ value }),
+  });
+  const readSettings = async () => {
+    const j = await (await fetch(zset(), { headers: authH })).json();
+    return Object.fromEntries((j.result || []).map((s) => [s.id, s.value]));
+  };
+  const ext0 = await readSettings();
+  check('设置集合含扩展性能/缓存/安全开关初始值',
+    ext0.browser_check === 'on' && ext0.email_obfuscation === 'on' && ext0.hotlink_protection === 'off'
+      && ext0.brotli === 'on' && ext0.http3 === 'on' && ext0.websockets === 'on' && ext0.ipv6 === 'on'
+      && ext0.rocket_loader === 'off' && ext0.webp === 'on'
+      && ext0.cache_level === 'basic' && ext0.polish === 'off'
+      && ext0.browser_cache_ttl === 14400 && ext0.challenge_ttl === 1800,
+    JSON.stringify({
+      bc: ext0.browser_check, ho: ext0.hotlink_protection, br: ext0.brotli, h3: ext0.http3,
+      ws: ext0.websockets, ipv6: ext0.ipv6, rl: ext0.rocket_loader, cl: ext0.cache_level,
+      pl: ext0.polish, bttl: ext0.browser_cache_ttl, cttl: ext0.challenge_ttl,
+    }));
+  await zsetW('brotli', 'off');
+  await zsetW('hotlink_protection', 'on');
+  await zsetW('websockets', 'off');
+  const ext1 = await readSettings();
+  check('设置开关 PATCH 后集合读回新值且未波及其它项',
+    ext1.brotli === 'off' && ext1.hotlink_protection === 'on' && ext1.websockets === 'off'
+      && ext1.http3 === 'on' && ext1.browser_check === 'on',
+    JSON.stringify({ br: ext1.brotli, ho: ext1.hotlink_protection, ws: ext1.websockets, h3: ext1.http3 }));
+  await zsetW('cache_level', 'aggressive');
+  await zsetW('polish', 'lossy');
+  const ext2 = await readSettings();
+  check('设置选择项 PATCH 后集合读回 cache_level / polish',
+    ext2.cache_level === 'aggressive' && ext2.polish === 'lossy',
+    JSON.stringify({ cl: ext2.cache_level, pl: ext2.polish }));
+  await zsetW('browser_cache_ttl', 7200);
+  await zsetW('challenge_ttl', 7200);
+  const ext3 = await readSettings();
+  check('设置数值项 PATCH 后集合读回数字类型（browser_cache_ttl / challenge_ttl）',
+    ext3.browser_cache_ttl === 7200 && ext3.challenge_ttl === 7200
+      && typeof ext3.browser_cache_ttl === 'number' && typeof ext3.challenge_ttl === 'number',
+    JSON.stringify({ b: ext3.browser_cache_ttl, c: ext3.challenge_ttl }));
 
   console.log('\n== 14. 告警规则与 Webhook ==');
   const mkRule = async (body) => fetch(`${BASE}/api/alerts`, {

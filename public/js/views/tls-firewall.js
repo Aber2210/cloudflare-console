@@ -29,6 +29,28 @@ const TOGGLE_SETTINGS = [
   ['automatic_https_rewrites', '自动 HTTPS 重写', '把页面内的 http:// 资源改写为 https://'],
   ['opportunistic_encryption', '机会性加密（OE）', '自动为支持 HTTPS 的源站链接启用加密（需源站支持）'],
   ['development_mode', '开发模式', '临时绕过缓存，便于调试（3 小时后自动关闭）'],
+  ['browser_check', '浏览器完整性检查', '拦截常见恶意/异常浏览器特征（部分正常客户端可能被质询）'],
+  ['email_obfuscation', 'Email 地址混淆', '隐藏页面中的邮箱地址，防止被爬虫抓取'],
+  ['hotlink_protection', '防盗链（Hotlink Protection）', '阻止其它站点直接引用本站图片'],
+  ['brotli', 'Brotli 压缩', '对支持 Brotli 的客户端使用更优压缩'],
+  ['http3', 'HTTP/3（QUIC）', '对支持的客户端启用 HTTP/3'],
+  ['websockets', 'WebSocket', '允许 WebSocket 连接'],
+  ['ipv6', 'IPv6 兼容', '接受 IPv6 客户端连接'],
+  ['rocket_loader', 'Rocket Loader', '异步加载 JavaScript；可能影响依赖执行顺序的页面，套餐不可用时只读'],
+  ['webp', 'WebP 图片交付', '对支持的客户端自动交付 WebP（受套餐限制）'],
+];
+const SELECT_SETTINGS = [
+  ['cache_level', '缓存级别', '规则未命中/未覆盖时生效；Cache Rules 优先级更高', [
+    ['bypass', 'Bypass（不缓存）'], ['basic', 'Basic'], ['simplified', 'Simplified（忽略查询串）'],
+    ['aggressive', 'Aggressive（缓存全部静态资源）'], ['cache_everything', 'Cache Everything（含 HTML）'],
+  ]],
+  ['polish', '图片优化（Polish）', '压缩图片减小体积；受套餐/区域限制，不可编辑时只读', [
+    ['off', '关闭'], ['lossless', '无损（lossless）'], ['lossy', '有损（lossy）'],
+  ]],
+];
+const NUMERIC_SETTINGS = [
+  ['browser_cache_ttl', '浏览器缓存 TTL（秒）', '浏览器端缓存时长；0 表示遵循源站响应头（上游按套餐校验档位）', 0, 31536000],
+  ['challenge_ttl', '质询放行时长（秒）', '通过一次质询后免再次质询的时长（300–31536000 秒）', 300, 31536000],
 ];
 const SECURITY_LEVELS = { off: '关闭', essentially_off: '基本关闭', low: '低', medium: '中', high: '高', under_attack: "I'm Under Attack" };
 
@@ -107,6 +129,13 @@ async function viewTls(ctx) {
               `<option value="${k}" ${k === String(map.tls_1_3 ?? 'on') ? 'selected' : ''}>${l}</option>`).join('')}</select>
             <button class="btn" data-set="tls_1_3" data-val-el="set-tls13" ${ro('tls_1_3')}>应用</button>
           </div>
+          ${SELECT_SETTINGS.map(([id, name, desc, opts]) => `
+          <div class="setting-row">
+            <div><div class="setting-name">${esc(name)}</div><div class="hint">${esc(desc)}${notEditable(id)}</div></div>
+            <select id="set-${id.replace(/_/g, '-')}" style="max-width:280px" ${ro(id)}>${opts.map(([k, l]) =>
+              `<option value="${k}" ${k === String(map[id] ?? opts[0][0]) ? 'selected' : ''}>${l}</option>`).join('')}</select>
+            <button class="btn" data-set="${id}" data-val-el="set-${id.replace(/_/g, '-')}" ${ro(id)}>应用</button>
+          </div>`).join('')}
           ${TOGGLE_SETTINGS.map(([id, name, desc]) => {
             const on = map[id] === 'on';
             return `<div class="setting-row">
@@ -115,6 +144,14 @@ async function viewTls(ctx) {
               <button class="btn" data-toggle="${id}" data-on="${on}" ${ro(id)}>${on ? '关闭' : '开启'}</button>
             </div>`;
           }).join('')}
+          ${NUMERIC_SETTINGS.map(([id, name, desc, min, max]) => `
+          <div class="setting-row">
+            <div><div class="setting-name">${esc(name)}</div><div class="hint">${esc(desc)}${notEditable(id)}</div></div>
+            <input id="set-${id.replace(/_/g, '-')}" type="number" min="${min}" max="${max}" step="1"
+              value="${esc(String(map[id] ?? min))}" style="max-width:180px" ${ro(id)} />
+            <button class="btn" data-num="${id}" data-num-el="set-${id.replace(/_/g, '-')}"
+              data-min="${min}" data-max="${max}" ${ro(id)}>应用</button>
+          </div>`).join('')}
           <div class="setting-row" style="display:block">
             <div><div class="setting-name">HSTS（Strict-Transport-Security）</div>
               <div class="hint">启用后浏览器会在 max_age 秒内强制用 HTTPS 访问该域名；preload 会写入浏览器内置列表且撤销很慢，请确认全站与子域都支持 HTTPS 再开启。${notEditable('security_header')}</div></div>
@@ -152,6 +189,21 @@ async function viewTls(ctx) {
           try {
             await cf('PATCH', `/zones/${zid}/settings/${key}`, { value: next });
             toast(`${key} → ${next}`);
+            load();
+          } catch (e) { toast(e.message, true); b.disabled = false; }
+        });
+        body.querySelectorAll('[data-num]').forEach((b) => b.onclick = async () => {
+          const key = b.dataset.num;
+          const raw = String(document.getElementById(b.dataset.numEl).value || '').trim();
+          const min = Number(b.dataset.min);
+          const max = Number(b.dataset.max);
+          if (!/^\d+$/.test(raw) || Number(raw) < min || Number(raw) > max) {
+            return toast(`${key} 需为 ${min}–${max} 的整数`, true);
+          }
+          b.disabled = true;
+          try {
+            await cf('PATCH', `/zones/${zid}/settings/${key}`, { value: Number(raw) });
+            toast(`${key} 已更新为 ${raw}`);
             load();
           } catch (e) { toast(e.message, true); b.disabled = false; }
         });

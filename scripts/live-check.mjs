@@ -157,6 +157,30 @@ async function checkReadOnly(ctx) {
     record('Zone 设置集合形状（min_tls_version / tls_1_3 / OE / HSTS 嵌套对象）',
       okShape ? 'ok' : 'fail',
       `min_tls=${sm.min_tls_version} tls1.3=${sm.tls_1_3} oe=${sm.opportunistic_encryption} hsts=${hsts ? 'object' : typeof sm.security_header}`);
+
+    // Zone 设置扩展：开关（on/off）、选择项（cache_level/polish）、数值项（browser_cache_ttl/challenge_ttl）
+    const extraSpec = [
+      ['browser_check', 'toggle'], ['email_obfuscation', 'toggle'], ['hotlink_protection', 'toggle'],
+      ['brotli', 'toggle'], ['http3', 'toggle'], ['websockets', 'toggle'], ['ipv6', 'toggle'],
+      ['rocket_loader', 'toggle'], ['webp', 'toggle'],
+      ['cache_level', 'cache'], ['polish', 'polish'],
+      ['browser_cache_ttl', 'num'], ['challenge_ttl', 'num'],
+    ];
+    const extraBad = [];
+    let extraPresent = 0;
+    for (const [id, kind] of extraSpec) {
+      if (!(id in sm)) continue;
+      extraPresent += 1;
+      const v = sm[id];
+      const good = kind === 'toggle' ? (v === 'on' || v === 'off')
+        : kind === 'cache' ? ['bypass', 'basic', 'simplified', 'aggressive', 'cache_everything'].includes(v)
+          : kind === 'polish' ? ['off', 'lossless', 'lossy'].includes(v)
+            : typeof v === 'number';
+      if (!good) extraBad.push(`${id}=${JSON.stringify(v)}`);
+    }
+    record('Zone 设置扩展形状（开关 / cache_level / polish / 数值项）',
+      extraBad.length === 0 ? 'ok' : 'fail',
+      extraBad.length ? extraBad.join(' ') : `${extraPresent}/${extraSpec.length} 项存在且类型合法`);
   }
 
   // WAF 速率限制规则：面板读 http_ratelimit 入口规则集的 ratelimit 字段（阈值/周期/缓解/特征）

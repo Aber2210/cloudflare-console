@@ -1932,6 +1932,44 @@ try {
             const b = document.getElementById('set-hsts-save');
             return en && en.checked && age && age.value === '15552000' && b && !b.disabled ? en : null;
           });
+          // 扩展设置：brotli 开关 / cache_level 选择 / 数值项（browser_cache_ttl / challenge_ttl）
+          const brotliBtn = await waitFor(() => document.querySelector('[data-toggle="brotli"]'));
+          if (!brotliBtn) return { err: 'no-brotli-toggle' };
+          brotliBtn.click();
+          const brotliBack = await waitFor(() => {
+            const b = document.querySelector('[data-toggle="brotli"]');
+            return b && b.dataset.on === 'false' ? b : null;
+          });
+          const cacheSel = document.getElementById('set-cache-level');
+          const cacheBtn = document.querySelector('[data-set="cache_level"]');
+          if (!cacheSel || !cacheBtn) return { err: 'no-cache-level' };
+          cacheSel.value = 'aggressive';
+          cacheBtn.click();
+          const cacheBack = await waitFor(() => {
+            const el = document.getElementById('set-cache-level');
+            const b = document.querySelector('[data-set="cache_level"]');
+            return el && el.value === 'aggressive' && b && !b.disabled ? el : null;
+          });
+          const bttl = document.getElementById('set-browser-cache-ttl');
+          const cttl = document.getElementById('set-challenge-ttl');
+          const bttlBtn = document.querySelector('[data-num="browser_cache_ttl"]');
+          const cttlBtn = document.querySelector('[data-num="challenge_ttl"]');
+          if (!bttl || !cttl || !bttlBtn || !cttlBtn) return { err: 'no-numeric-controls' };
+          bttl.value = '7200';
+          bttlBtn.click();
+          const bttlBack = await waitFor(() => {
+            const el = document.getElementById('set-browser-cache-ttl');
+            const b = document.querySelector('[data-num="browser_cache_ttl"]');
+            return el && el.value === '7200' && b && !b.disabled ? el : null;
+          });
+          const c2 = document.getElementById('set-challenge-ttl');
+          const c2Btn = document.querySelector('[data-num="challenge_ttl"]');
+          if (c2 && c2Btn) { c2.value = '7200'; c2Btn.click(); }
+          const cttlBack = await waitFor(() => {
+            const el = document.getElementById('set-challenge-ttl');
+            const b = document.querySelector('[data-num="challenge_ttl"]');
+            return el && el.value === '7200' && b && !b.disabled ? el : null;
+          });
           const t = localStorage.getItem('cf_token');
           const acc = (await (await fetch('/api/accounts', { headers: { Authorization: 'Bearer ' + t } })).json()).accounts[0];
           const r = await (await fetch('/api/cf/' + acc.id + '/zones/' + zid + '/settings',
@@ -1941,12 +1979,17 @@ try {
           return {
             hasOe,
             mintls: !!mintlsBack, tls13: !!tls13Back, hsts: !!hstsBack,
+            brotli: !!brotliBack, cacheLevel: !!cacheBack, bttl: !!bttlBack, cttl: !!cttlBack,
             api: {
               mintls: map.min_tls_version, tls13: map.tls_1_3, oe: map.opportunistic_encryption,
               hsts: hsts && {
                 enabled: hsts.enabled, max_age: hsts.max_age,
                 sub: hsts.include_subdomains, nosniff: hsts.nosniff,
               },
+            },
+            ext: {
+              brotli: map.brotli, cache_level: map.cache_level,
+              browser_cache_ttl: map.browser_cache_ttl, challenge_ttl: map.challenge_ttl,
             },
           };
         })()`);
@@ -1961,7 +2004,11 @@ try {
           || tlsFlow.api.hsts.max_age !== 15552000 || tlsFlow.api.hsts.sub !== true
           || tlsFlow.api.hsts.nosniff !== true) {
           errors.push(`HSTS 没有按嵌套对象形状落库（${JSON.stringify(tlsFlow.api.hsts)}）`);
-        } else console.log('TLS 设置扩展: 正常');
+        } else if (!tlsFlow.brotli || !tlsFlow.cacheLevel || !tlsFlow.bttl || !tlsFlow.cttl
+          || !tlsFlow.ext || tlsFlow.ext.brotli !== 'off' || tlsFlow.ext.cache_level !== 'aggressive'
+          || tlsFlow.ext.browser_cache_ttl !== 7200 || tlsFlow.ext.challenge_ttl !== 7200) {
+          errors.push(`Zone 设置扩展（brotli/cache_level/数值项）读回不对（${JSON.stringify(tlsFlow.ext)}）`);
+        } else console.log('TLS 设置扩展: 正常（含 Zone 设置扩展）');
       }
       // 回到 DNS 页：后续筛选/分页/批量断言仍在 DNS 页上进行
       await evaluate(`location.hash = '#/dns/${'c'.repeat(32)}'`);
@@ -3293,6 +3340,9 @@ try {
           btn: pick(document.querySelector('[data-set]')),
           age: pick(document.getElementById('hsts-age')),
           toggle: pick(document.querySelector('[data-toggle]')),
+          num: pick(document.querySelector('[data-num]')),
+          cacheSel: pick(document.getElementById('set-cache-level')),
+          bttl: pick(document.getElementById('set-browser-cache-ttl')),
         };
       })()`);
       if (tlsEd) break;
@@ -3303,6 +3353,9 @@ try {
     else if (!tlsEd.btn || !tlsEd.btn.dis) errors.push('editor 未被授权修改设置，却仍能点「应用」');
     else if (!tlsEd.toggle || !tlsEd.toggle.dis) errors.push('editor 未被授权修改设置，却仍能点开关');
     else if (tlsEd.age && !tlsEd.age.dis) errors.push('editor 未被授权修改设置，HSTS max_age 输入框却可编辑');
+    else if (!tlsEd.num || !tlsEd.num.dis) errors.push('editor 未被授权修改设置，数值设置「应用」按钮却可点');
+    else if (!tlsEd.bttl || !tlsEd.bttl.dis) errors.push('editor 未被授权修改设置，browser_cache_ttl 输入框却可编辑');
+    else if (!tlsEd.cacheSel || !tlsEd.cacheSel.dis) errors.push('editor 未被授权修改设置，cache_level 下拉却可改');
 
     // 防火墙页：速率限制/防火墙规则/托管规则集是卡片局部重绘后渲染的，必须同样被写守卫置灰
     await evaluate(`location.hash = '#/firewall'`);
