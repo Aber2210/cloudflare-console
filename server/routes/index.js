@@ -9,6 +9,7 @@ const auditKv = require('./audit-kv');
 const backupRoutes = require('./backup');
 const ops = require('./ops');
 const r2 = require('./r2');
+const transform = require('./transform');
 const proxy = require('./proxy');
 
 const PROTECTED_ROUTES = [
@@ -20,6 +21,7 @@ const PROTECTED_ROUTES = [
   { handle: backupRoutes.handle },
   { handle: ops.handle },
   { handle: r2.handle },
+  { handle: transform.handle },
   { handle: proxy.handle },
 ];
 

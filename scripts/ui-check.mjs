@@ -489,7 +489,7 @@ try {
     else if (!/还没有对象/.test(bulkDone.text)) errors.push(`批量删除后不是空态（${bulkDone.text}）`);
     else console.log('R2 批量删除: 正常');
 
-    // 有数据时的渲染断言：这 21 条路由此前只在「无凭据空态」下被验证过，
+    // 有数据时的渲染断言：这 22 条路由此前只在「无凭据空态」下被验证过，
     // 而空态和有数据态走的是不同代码路径（列表遍历、字段格式化、图表取值）。
     // 模板里访问 undefined 字段、数字格式化失败这类错，既不会缩短 innerHTML，
     // 也不会抛异常，只看长度和"没报错"是抓不到的。期望值全部取自 scripts/cf-stub.mjs
@@ -510,6 +510,7 @@ try {
       ['#/cache-rules', [/静态资源长缓存/, /Edge TTL/]],
       ['#/page-rules', [/优先级/, /转发目标 URL/]],
       ['#/rules', [/旧域名跳转/, /https:\/\/example\.com\/legacy/, /博客路径重写/]],
+      ['#/transform', [/请求头修改/, /X-Request-Context/, /响应加 nosniff/, /X-Content-Type-Options/]],
       ['#/tls', [/当前：full/, /始终使用 HTTPS/]],
       ['#/firewall', [/拦截测试 IP/, /命中即停止/, /Cloudflare Managed Ruleset/, /管理后台启用托管规则/]],
       ['#/console', [/通用 API 控制台/]],
@@ -1080,7 +1081,7 @@ try {
 
   // 逐个路由渲染：无凭据时应显示空态/错误态，但不得抛异常
   const routes = ['#/dashboard', '#/overview', '#/accounts', '#/zones', '#/analytics', '#/email', '#/workers',
-    '#/kv', '#/r2', '#/d1', '#/pages', '#/cache', '#/cache-rules', '#/page-rules', '#/rules', '#/tls', '#/firewall',
+    '#/kv', '#/r2', '#/d1', '#/pages', '#/cache', '#/cache-rules', '#/page-rules', '#/rules', '#/transform', '#/tls', '#/firewall',
     '#/console', '#/audit', '#/alerts', '#/settings'];
   const broken = [];
   for (const r of routes) {
@@ -2615,6 +2616,123 @@ try {
       errors.push(`移除托管规则后列表不对（${JSON.stringify(mgFlow.left)}）`);
     } else console.log('WAF 托管规则集管理: 正常');
 
+    // ===== Transform 请求/响应头修改（#/transform）：编辑回填 → 保存读回 → 新增（多 Header 行）→ 停用 → 删除 =====
+    await evaluate(`location.hash = '#/transform'`);
+    await sleep(1800);
+    const trFlow = await evaluate(`(async () => {
+      const waitFor = async (fn, ms = 6000) => {
+        for (let i = 0; i < ms / 150; i++) {
+          const v = fn();
+          if (v) return v;
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        return null;
+      };
+      const t = localStorage.getItem('cf_token');
+      const h = { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' };
+      const acc = (await (await fetch('/api/accounts', { headers: h })).json()).accounts[0];
+      const zid = 'c'.repeat(32);
+      const apiBase = '/api/transform/' + acc.id + '/headers/';
+      const readKind = async (kind) => {
+        const j = await (await fetch(apiBase + kind + '?zone=' + zid, { headers: h })).json();
+        return (j.ruleset && j.ruleset.rules) || [];
+      };
+      const rqEdit = await waitFor(() => document.querySelector('[data-rq-edit="rq1"]'));
+      if (!rqEdit) return { err: 'no-rq-rule' };
+      rqEdit.click();
+      await new Promise((r) => setTimeout(r, 250));
+      const row = document.querySelector('[data-rq-row]');
+      const prefill = {
+        desc: document.getElementById('rq-desc').value,
+        expr: document.getElementById('rq-expr').value,
+        hname: row && row.querySelector('.rq-hname').value,
+        hop: row && row.querySelector('.rq-hop').value,
+        hval: row && row.querySelector('.rq-hval').value,
+        saving: document.getElementById('rq-save').textContent,
+      };
+      document.getElementById('rq-desc').value = 'UI 改过的请求头规则';
+      if (row) row.querySelector('.rq-hval').value = 'ui-request-header';
+      document.getElementById('rq-save').click();
+      const saved = await waitFor(() => {
+        const b = document.querySelector('[data-rq-edit="rq1"]');
+        const tr = b && b.closest('tr');
+        return tr && tr.textContent.includes('UI 改过的请求头规则') && !document.getElementById('rq-save').disabled ? tr : null;
+      });
+      if (!saved) return { err: 'rq-edit-not-reflected', prefill };
+      const rqAfterEdit = await readKind('request');
+      const rq1 = rqAfterEdit.find((r) => r.id === 'rq1');
+
+      document.getElementById('rs-row-add').click();
+      await new Promise((r) => setTimeout(r, 150));
+      const rsRows2 = [...document.querySelectorAll('[data-rs-row]')];
+      if (rsRows2.length !== 2) return { err: 'rs-row-add-failed', prefill };
+      const [r1, r2] = rsRows2;
+      document.getElementById('rs-desc').value = 'UI 新增响应头规则';
+      document.getElementById('rs-expr').value = '(http.request.uri.path contains "/ui/")';
+      r1.querySelector('.rs-hname').value = 'X-Ui-Set';
+      r1.querySelector('.rs-hop').value = 'set';
+      r1.querySelector('.rs-hval').value = '1';
+      r2.querySelector('.rs-hname').value = 'X-Ui-Add';
+      r2.querySelector('.rs-hop').value = 'add';
+      r2.querySelector('.rs-hmode').value = 'expression';
+      r2.querySelector('.rs-hval').value = 'cf.ray_id';
+      document.getElementById('rs-save').click();
+      const rsAdded = await waitFor(() => {
+        const rows = [...document.querySelectorAll('[data-rs-edit]')];
+        return rows.length === 2 && !document.getElementById('rs-save').disabled ? rows : null;
+      });
+      if (!rsAdded) return { err: 'rs-add-not-reflected', prefill };
+      const rsAfterAdd = await readKind('response');
+      const nw = rsAfterAdd.find((r) => r.description === 'UI 新增响应头规则');
+      if (!nw) return { err: 'rs-add-not-persisted', rsAfterAdd };
+      const tgl = document.querySelector('[data-rs-toggle="' + nw.id + '"]');
+      if (!tgl) return { err: 'no-rs-toggle' };
+      tgl.click();
+      const toggled = await waitFor(() => {
+        const b = document.querySelector('[data-rs-toggle="' + nw.id + '"]');
+        return b && b.dataset.on === 'false' ? b : null;
+      });
+      const rsAfterToggle = await readKind('response');
+      const nwOff = rsAfterToggle.find((r) => r.id === nw.id);
+      const del = document.querySelector('[data-rs-del="' + nw.id + '"]');
+      if (!del) return { err: 'no-rs-del' };
+      del.click();
+      const ok = await waitFor(() => document.querySelector('[data-modal-ok]'));
+      if (!ok) return { err: 'no-rs-del-confirm' };
+      ok.click();
+      const back = await waitFor(() => {
+        const rows = [...document.querySelectorAll('[data-rs-edit]')];
+        return rows.length === 1 && !document.querySelector('[data-modal-ok]') ? rows : null;
+      });
+      const rsFinal = await readKind('response');
+      return {
+        prefill,
+        rq1: rq1 && { desc: rq1.description, hdr: rq1.action_parameters && rq1.action_parameters.headers
+          && rq1.action_parameters.headers['X-Request-Context'] },
+        newRule: { hdrs: nw.action_parameters && nw.action_parameters.headers, expr: nw.expression },
+        toggledOff: !!(nwOff && nwOff.enabled === false),
+        back: !!back, left: rsFinal.map((r) => r.id),
+      };
+    })()`);
+    console.log('Transform 头修改:', JSON.stringify(trFlow));
+    if (trFlow.err) errors.push(`Transform 头修改流程中断（${trFlow.err}）`);
+    else if (trFlow.prefill.desc !== '给 API 请求加请求头'
+      || trFlow.prefill.expr !== '(starts_with(http.request.uri.path, "/api/"))'
+      || trFlow.prefill.hname !== 'X-Request-Context' || trFlow.prefill.hop !== 'set'
+      || trFlow.prefill.hval !== 'cf-console' || trFlow.prefill.saving !== '保存修改') {
+      errors.push(`请求头规则编辑没有正确回填（${JSON.stringify(trFlow.prefill)}）`);
+    } else if (!trFlow.rq1 || trFlow.rq1.desc !== 'UI 改过的请求头规则'
+      || !trFlow.rq1.hdr || trFlow.rq1.hdr.value !== 'ui-request-header') {
+      errors.push(`请求头规则编辑读回不对（${JSON.stringify(trFlow.rq1)}）`);
+    } else if (!trFlow.newRule.hdrs || trFlow.newRule.hdrs['X-Ui-Set']?.value !== '1'
+      || trFlow.newRule.hdrs['X-Ui-Add']?.operation !== 'add'
+      || trFlow.newRule.hdrs['X-Ui-Add']?.expression !== 'cf.ray_id') {
+      errors.push(`新增响应头规则读回不对（${JSON.stringify(trFlow.newRule)}）`);
+    } else if (!trFlow.toggledOff) errors.push('停用响应头修改规则后接口读回 enabled 不为 false');
+    else if (!trFlow.back || trFlow.left.length !== 1 || trFlow.left[0] !== 'rs1') {
+      errors.push(`删除新增响应头规则后列表不对（${JSON.stringify(trFlow.left)}）`);
+    } else console.log('Transform 请求/响应头修改: 正常');
+
     // ===== Email 路由：规则就地编辑 + 停用/启用 =====
     await evaluate(`location.hash = '#/email'`);
     await sleep(1800);
@@ -3137,6 +3255,33 @@ try {
       else if (lockedKeys.some((k) => !/管理员/.test(ruEd[k].title))) {
         errors.push('重定向 / 重写页置灰按钮的 title 没有说明只有管理员可用');
       }
+    }
+
+    // Transform 页：请求/响应头修改也是管理员专属（写端点未登记写区域）；含动态 Header 行删除按钮
+    await evaluate(`location.hash = '#/transform'`);
+    let trEd = null;
+    for (let i = 0; i < 32; i++) {
+      await sleep(250);
+      trEd = await evaluate(`(() => {
+        const pick = (el) => el ? { dis: !!el.disabled, locked: el.classList.contains('is-locked'), title: el.title || '' } : null;
+        const save = document.getElementById('rq-save');
+        if (!save || !document.querySelector('[data-rq-edit]')) return null;
+        return {
+          rqSave: pick(save), rqAddRow: pick(document.getElementById('rq-row-add')),
+          rqEdit: pick(document.querySelector('[data-rq-edit]')), rqToggle: pick(document.querySelector('[data-rq-toggle]')),
+          rqDel: pick(document.querySelector('[data-rq-hdel]')),
+          rsSave: pick(document.getElementById('rs-save')), rsEdit: pick(document.querySelector('[data-rs-edit]')),
+        };
+      })()`);
+      if (trEd) break;
+    }
+    console.log('editor · Transform 页:', JSON.stringify(trEd));
+    if (!trEd) errors.push('editor 的 Transform 页没有渲染（前置失败，置灰断言不可信）');
+    else {
+      const keys = ['rqSave', 'rqAddRow', 'rqEdit', 'rqToggle', 'rqDel', 'rsSave', 'rsEdit'];
+      const bad = keys.filter((k) => !trEd[k] || !trEd[k].dis || !trEd[k].locked);
+      if (bad.length) errors.push(`editor 未被授权修改规则，Transform 页仍可点：${bad.join(',')}`);
+      else if (keys.some((k) => !/管理员/.test(trEd[k].title))) errors.push('Transform 页置灰按钮 title 未说明只有管理员可用');
     }
 
     // 自助操作不能被误伤：改自己的密码必须可点

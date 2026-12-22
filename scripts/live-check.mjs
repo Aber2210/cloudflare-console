@@ -217,6 +217,35 @@ async function checkReadOnly(ctx) {
     }
   }
 
+  // Transform 请求/响应头修改：两 phase 的 entrypoint 规则 action=rewrite，headers 对象含 operation + value/expression
+  for (const [phase, label] of [
+    ['http_request_late_transform', '请求头修改'],
+    ['http_response_headers_transform', '响应头修改'],
+  ]) {
+    const r = await api(`/zones/${zone.id}/rulesets/phases/${phase}/entrypoint`);
+    if (r.status === 403) {
+      record(`${label}规则入口可读（${phase}）`, 'skip', '403（令牌无该权限）');
+    } else if (r.status === 404) {
+      record(`${label}规则入口可读（${phase}）`, 'skip', '404：尚未创建规则集');
+    } else if (r.status !== 200) {
+      record(`${label}规则入口可读（${phase}）`, 'fail', String(r.status));
+    } else {
+      const rr = (r.body && r.body.result) || {};
+      const list = Array.isArray(rr.rules) ? rr.rules : null;
+      const r0 = list && list[0];
+      let shapeOk = !!rr.id && Array.isArray(list);
+      let detail = `${list ? list.length : '?'} 条`;
+      if (r0) {
+        const hdrs = r0.action_parameters && r0.action_parameters.headers;
+        shapeOk = shapeOk && r0.action === 'rewrite' && hdrs && typeof hdrs === 'object'
+          && Object.values(hdrs).every((c) => c && ['set', 'add', 'remove'].includes(c.operation)
+            && (c.operation === 'remove' || typeof c.value === 'string' || typeof c.expression === 'string'));
+        detail += `，action=${r0.action}，headers=${hdrs && typeof hdrs === 'object' ? Object.keys(hdrs).length : '?'}`;
+      }
+      record(`${label}规则形状（${phase}）`, shapeOk ? 'ok' : 'fail', detail);
+    }
+  }
+
   // WAF 托管规则集：账户目录（kind=managed）与 zone 托管入口 execute 规则
   if (ctx.accountId) {
     const mgList = await api(`/accounts/${ctx.accountId}/rulesets`);

@@ -180,6 +180,22 @@ const RULESETS = new Map([
     description: '管理后台启用托管规则',
     enabled: true,
   }]],
+  ['rs-rq', [{
+    id: 'rq1',
+    action: 'rewrite',
+    action_parameters: { headers: { 'X-Request-Context': { operation: 'set', value: 'cf-console' } } },
+    expression: '(starts_with(http.request.uri.path, "/api/"))',
+    description: '给 API 请求加请求头',
+    enabled: true,
+  }]],
+  ['rs-rs', [{
+    id: 'rs1',
+    action: 'rewrite',
+    action_parameters: { headers: { 'X-Content-Type-Options': { operation: 'set', value: 'nosniff' } } },
+    expression: 'true',
+    description: '响应加 nosniff',
+    enabled: true,
+  }]],
 ]);
 // 账户级 WAF 托管规则集目录（GET /accounts/:cfAcc/rulesets）
 const MANAGED_RULESETS = [
@@ -208,10 +224,13 @@ const RU_PHASE = {
   http_request_dynamic_redirect: 'rs-rd',
   http_request_transform: 'rs-tf',
   http_request_firewall_managed: 'rs-mg',
+  http_request_late_transform: 'rs-rq',
+  http_response_headers_transform: 'rs-rs',
 };
 const rulePrefix = (rsid) => (
   rsid === 'rs-rl' ? 'rl' : rsid === 'rs-fw' ? 'fw' : rsid === 'rs-rd' ? 'rd'
-    : rsid === 'rs-tf' ? 'tf' : rsid === 'rs-mg' ? 'mg' : 'cr'
+    : rsid === 'rs-tf' ? 'tf' : rsid === 'rs-mg' ? 'mg' : rsid === 'rs-rq' ? 'rq'
+      : rsid === 'rs-rs' ? 'rs' : 'cr'
 );
 const rulesOf = (rsId) => {
   if (!RULESETS.has(rsId)) RULESETS.set(rsId, []);
@@ -1168,6 +1187,12 @@ const server = http.createServer((req, res) => {
   }
   if (/\/zones\/[a-f0-9]{32}\/rulesets\/phases\/http_request_firewall_managed\/entrypoint$/.test(url.pathname)) {
     return send(200, { success: true, result: { id: 'rs-mg', phase: 'http_request_firewall_managed', rules: rulesOf('rs-mg') } });
+  }
+  if (/\/zones\/[a-f0-9]{32}\/rulesets\/phases\/http_request_late_transform\/entrypoint$/.test(url.pathname)) {
+    return send(200, { success: true, result: { id: 'rs-rq', phase: 'http_request_late_transform', rules: rulesOf('rs-rq') } });
+  }
+  if (/\/zones\/[a-f0-9]{32}\/rulesets\/phases\/http_response_headers_transform\/entrypoint$/.test(url.pathname)) {
+    return send(200, { success: true, result: { id: 'rs-rs', phase: 'http_response_headers_transform', rules: rulesOf('rs-rs') } });
   }
   if (/^\/client\/v4\/accounts\/[a-f0-9]{32}\/rulesets$/.test(url.pathname) && req.method === 'GET') {
     return send(200, { success: true, result: MANAGED_RULESETS, result_info: { page: 1, per_page: 20, count: MANAGED_RULESETS.length, total_count: MANAGED_RULESETS.length } });

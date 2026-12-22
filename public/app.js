@@ -34,6 +34,7 @@ import { viewDns } from './js/views/dns.js';
 import { viewCache, viewCacheRules, viewPageRules } from './js/views/cache.js';
 import { viewTls, viewFirewall } from './js/views/tls-firewall.js';
 import { viewRules } from './js/views/rules.js';
+import { viewTransform } from './js/views/transform.js';
 import { viewD1, viewPages } from './js/views/devtools.js';
 import { viewConsole } from './js/views/console.js';
 import { viewEmail } from './js/views/email.js';
@@ -70,7 +71,7 @@ async function render() {
 
   // 账户级路由在无凭据时给出可操作空态，而不是「操作失败」
   const ACCOUNT_ROUTES = new Set(['#/zones', '#/analytics', '#/cache', '#/cache-rules',
-    '#/page-rules', '#/rules', '#/tls', '#/firewall', '#/email', '#/workers', '#/kv', '#/r2', '#/d1', '#/pages']);
+    '#/page-rules', '#/rules', '#/transform', '#/tls', '#/firewall', '#/email', '#/workers', '#/kv', '#/r2', '#/d1', '#/pages']);
   const needsAccount = ACCOUNT_ROUTES.has(hash) || /^#\/dns\//.test(hash) || /^#\/r2\//.test(hash);
   if (needsAccount && !state.accounts.length) {
     layout(/^#\/dns\//.test(hash) ? '#/zones'
@@ -112,6 +113,7 @@ async function render() {
     case '#/tls': return viewTls(ctx);
     case '#/firewall': return viewFirewall(ctx);
     case '#/rules': return viewRules(ctx);
+    case '#/transform': return viewTransform(ctx);
     case '#/console': return viewConsole(ctx);
     case '#/audit': return viewAudit(ctx);
     case '#/alerts': return viewAlerts(ctx);

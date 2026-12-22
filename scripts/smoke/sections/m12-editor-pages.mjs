@@ -320,6 +320,15 @@ export async function run() {
       edRl.status === 403 && /不属于任何已授权区域/.test(edRlBody.error || ''),
       `${edRl.status} ${edRlBody.error}`);
 
+    const edTr = await fetch(`${base}/api/transform/${accId}/headers/request?zone=${Z1}`, {
+      method: 'PUT', headers: ed,
+      body: JSON.stringify({ rule: { expression: 'true', action_parameters: { headers: { 'X-Ed': { operation: 'set', value: '1' } } } } }),
+    });
+    const edTrBody = await edTr.json();
+    check('editor 不能改 Transform 请求头规则（专用写端点未登记写区域，fail-closed）',
+      edTr.status === 403 && /不属于任何已授权区域/.test(edTrBody.error || ''),
+      `${edTr.status} ${edTrBody.error}`);
+
     // ---- 面板 TOTP 两步验证（RFC 4226/6238 + 一次性恢复码 + 登录二次验证 + 管理员重置） ----
     const totp = require('../server/totp.js');
     const vecSecret = totp.base32Encode(Buffer.from('12345678901234567890'));

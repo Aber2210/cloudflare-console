@@ -743,6 +743,134 @@ export async function run() {
       (auMg.entries || []).some((e) => /^PATCH .*\/rulesets\/rs-mg\/rules\/mg1$/.test(`${e.method} ${e.path}`))
         && (auMg.entries || []).some((e) => /^DELETE .*\/rulesets\/rs-mg\/rules\/mg2$/.test(`${e.method} ${e.path}`)),
       JSON.stringify((auMg.entries || []).map((e) => `${e.method} ${e.path}`).slice(0, 5)));
+
+    // ---- Transform 请求/响应头修改（http_request_late_transform / http_response_headers_transform）----
+    const rqUrl = `${base}/api/transform/${accId}/headers/request?zone=${Z1}`;
+    const rsUrl = `${base}/api/transform/${accId}/headers/response?zone=${Z1}`;
+    const putHeaderRule = (u, body) => fetch(u, { method: 'PUT', headers: H, body: JSON.stringify(body) });
+
+    const rq0 = await (await fetch(rqUrl, { headers: H })).json();
+    const rq0Rule = (rq0.ruleset && rq0.ruleset.rules && rq0.ruleset.rules[0]) || {};
+    const rq0Cfg = (rq0Rule.action_parameters && rq0Rule.action_parameters.headers && rq0Rule.action_parameters.headers['X-Request-Context']) || {};
+    check('读取请求头修改规则集（action rewrite + headers 的 set/value）',
+      rq0.ruleset && rq0.ruleset.id === 'rs-rq' && rq0.ruleset.rules.length === 1
+        && rq0Rule.id === 'rq1' && rq0Rule.action === 'rewrite'
+        && rq0Cfg.operation === 'set' && rq0Cfg.value === 'cf-console',
+      JSON.stringify(rq0).slice(0, 260));
+
+    const rsCreate = await putHeaderRule(rsUrl, {
+      rulesetId: 'rs-rs',
+      rule: {
+        expression: '(starts_with(http.request.uri.path, "/assets/"))',
+        description: '给静态资源加响应头',
+        enabled: true,
+        action_parameters: {
+          headers: {
+            'X-Frame-Options': { operation: 'set', value: 'DENY' },
+            'X-Trace': { operation: 'add', expression: 'cf.ray_id' },
+          },
+        },
+      },
+    });
+    const rsAfterCreate = await (await fetch(rsUrl, { headers: H })).json();
+    const rsList = (rsAfterCreate.ruleset && rsAfterCreate.ruleset.rules) || [];
+    const rsNew = rsList.find((r) => r.description === '给静态资源加响应头');
+    const rsNewHdrs = (rsNew && rsNew.action_parameters && rsNew.action_parameters.headers) || {};
+    check('响应头修改：新增规则保留多条 headers（set 静态值 + add 表达式）并追加到末尾',
+      rsCreate.status === 200 && rsList.length === 2 && rsList[0].id === 'rs1' && !!rsNew
+        && rsNew.action === 'rewrite' && rsNewHdrs['X-Frame-Options'] && rsNewHdrs['X-Frame-Options'].value === 'DENY'
+        && rsNewHdrs['X-Trace'] && rsNewHdrs['X-Trace'].operation === 'add'
+        && rsNewHdrs['X-Trace'].expression === 'cf.ray_id',
+      `${rsCreate.status} ${JSON.stringify(rsList).slice(0, 300)}`);
+
+    const rsEdit = await putHeaderRule(rsUrl, {
+      rulesetId: 'rs-rs', ruleId: 'rs1',
+      rule: {
+        expression: 'true', description: '改过的 nosniff', enabled: false,
+        action_parameters: {
+          headers: {
+            'X-Content-Type-Options': { operation: 'set', value: 'nosniff' },
+            'X-Debug': { operation: 'remove' },
+          },
+        },
+      },
+    });
+    const rsAfterEdit = await (await fetch(rsUrl, { headers: H })).json();
+    const rs1Edited = ((rsAfterEdit.ruleset && rsAfterEdit.ruleset.rules) || []).find((r) => r.id === 'rs1');
+    const rs1Hdrs = (rs1Edited && rs1Edited.action_parameters && rs1Edited.action_parameters.headers) || {};
+    check('请求/响应头修改：PATCH 原地更新保留 id 与 enabled=false，headers 支持 remove',
+      rsEdit.status === 200 && !!rs1Edited && rs1Edited.description === '改过的 nosniff'
+        && rs1Edited.enabled === false && rs1Hdrs['X-Debug'] && rs1Hdrs['X-Debug'].operation === 'remove'
+        && rs1Hdrs['X-Content-Type-Options'] && rs1Hdrs['X-Content-Type-Options'].value === 'nosniff',
+      `${rsEdit.status} ${JSON.stringify(rs1Edited).slice(0, 260)}`);
+
+    const badHdrName = await putHeaderRule(rqUrl, {
+      rulesetId: 'rs-rq',
+      rule: { expression: 'true', action_parameters: { headers: { 'Bad Header': { operation: 'set', value: 'x' } } } },
+    });
+    const badHdrNameBody = await badHdrName.json();
+    check('请求头修改：header 名含空格被服务端 400 拒绝',
+      badHdrName.status === 400 && /header 名非法/.test(badHdrNameBody.error || ''),
+      `${badHdrName.status} ${badHdrNameBody.error}`);
+
+    const badCfHdr = await putHeaderRule(rsUrl, {
+      rulesetId: 'rs-rs',
+      rule: { expression: 'true', action_parameters: { headers: { 'cf-test': { operation: 'set', value: 'x' } } } },
+    });
+    check('响应头修改：cf- 前缀 header 被 400 拒绝', badCfHdr.status === 400, String(badCfHdr.status));
+
+    const badCookieSet = await putHeaderRule(rsUrl, {
+      rulesetId: 'rs-rs',
+      rule: { expression: 'true', action_parameters: { headers: { 'set-cookie': { operation: 'set', value: 'a=1' } } } },
+    });
+    check('响应头修改：set-cookie 使用 set 被 400 拒绝（应改用 add）',
+      badCookieSet.status === 400, String(badCookieSet.status));
+
+    const badReqCookie = await putHeaderRule(rqUrl, {
+      rulesetId: 'rs-rq',
+      rule: { expression: 'true', action_parameters: { headers: { cookie: { operation: 'set', value: 'a=1' } } } },
+    });
+    check('请求头修改：cookie 使用 set/add 被 400 拒绝（仅允许 remove）',
+      badReqCookie.status === 400, String(badReqCookie.status));
+
+    const badNoHeaders = await putHeaderRule(rqUrl, {
+      rulesetId: 'rs-rq',
+      rule: { expression: 'true', action_parameters: { headers: {} } },
+    });
+    check('Header 修改规则：headers 为空对象被 400 拒绝', badNoHeaders.status === 400, String(badNoHeaders.status));
+
+    const rsNewId = rsNew ? rsNew.id : 'missing';
+    const rsDel = await fetch(`${rsUrl}&rulesetId=rs-rs&ruleId=${encodeURIComponent(rsNewId)}`, {
+      method: 'DELETE', headers: H,
+    });
+    const rsAfterDel = await (await fetch(rsUrl, { headers: H })).json();
+    const rsLeft = (rsAfterDel.ruleset && rsAfterDel.ruleset.rules) || [];
+    check('删除响应头修改规则后只剩原有 rs1（编辑过的规则仍在）',
+      rsDel.status === 200 && rsLeft.length === 1 && rsLeft[0].id === 'rs1' && rsLeft[0].description === '改过的 nosniff',
+      JSON.stringify(rsLeft.map((r) => r.id)));
+
+    const rqCreatePhase = await putHeaderRule(rqUrl, {
+      rulesetId: null,
+      rule: {
+        expression: 'true', description: '新建请求头规则', enabled: true,
+        action_parameters: { headers: { 'X-New-Request': { operation: 'add', value: '1' } } },
+      },
+    });
+    const rqAfterPhase = await (await fetch(rqUrl, { headers: H })).json();
+    const rqPhaseRule = (rqAfterPhase.ruleset && rqAfterPhase.ruleset.rules && rqAfterPhase.ruleset.rules[0]) || {};
+    check('无 rulesetId 时由 phase 创建入口规则集并带首条规则（POST /rulesets）',
+      rqCreatePhase.status === 200 && rqAfterPhase.ruleset && rqAfterPhase.ruleset.id === 'rs-rq'
+        && rqPhaseRule.description === '新建请求头规则'
+        && rqPhaseRule.action_parameters && rqPhaseRule.action_parameters.headers
+        && rqPhaseRule.action_parameters.headers['X-New-Request']
+        && rqPhaseRule.action_parameters.headers['X-New-Request'].value === '1',
+      `${rqCreatePhase.status} ${JSON.stringify(rqAfterPhase).slice(0, 240)}`);
+
+    const auTr = await (await fetch(`${base}/api/audit?q=transform-header&limit=40`, { headers: H })).json();
+    const trActs = (auTr.entries || []).map((e) => e.action);
+    check('请求/响应头修改写操作写进审计（set / update / del）',
+      ['transform-header-set', 'transform-header-update', 'transform-header-del'].every((a) => trActs.includes(a)),
+      JSON.stringify(trActs.slice(0, 6)));
   }
 
 }
