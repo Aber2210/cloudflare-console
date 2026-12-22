@@ -435,6 +435,81 @@ export async function run() {
     check('防火墙规则编辑写进审计',
       (au.entries || []).some((e) => /^PATCH .*\/rulesets\/rs-fw\/rules\/fw1$/.test(`${e.method} ${e.path}`)),
       JSON.stringify((au.entries || []).map((e) => `${e.method} ${e.path}`).slice(0, 5)));
+
+    // ---- WAF 速率限制规则（http_ratelimit phase）：读取 / 就地编辑 / 新增 / 启停 / 删除 ----
+    const rlUrl = `${cfBase}/rulesets/phases/http_ratelimit/entrypoint`;
+    const rlList = async () => {
+      const j = await (await fetch(rlUrl, { headers: H })).json();
+      return (j.result && j.result.rules) || [];
+    };
+    const rlBefore = await rlList();
+    const rl0 = rlBefore[0] || {};
+    check('读取速率限制规则集（含 ratelimit 阈值/周期/缓解/特征）',
+      rlBefore.length === 1 && rl0.id === 'rl1'
+        && rl0.ratelimit && rl0.ratelimit.period === 60 && rl0.ratelimit.requests_per_period === 30
+        && rl0.ratelimit.mitigation_timeout === 60
+        && Array.isArray(rl0.ratelimit.characteristics) && rl0.ratelimit.characteristics.includes('ip.src'),
+      JSON.stringify(rlBefore).slice(0, 200));
+
+    const rlPatch = await fetch(`${cfBase}/rulesets/rs-rl/rules/rl1`, {
+      method: 'PATCH', headers: H,
+      body: JSON.stringify({
+        action: 'block',
+        expression: '(http.request.uri.path eq "/api/login")',
+        description: '改过的限流规则',
+        enabled: true,
+        ratelimit: { characteristics: ['ip.src'], period: 120, requests_per_period: 45, mitigation_timeout: 120 },
+      }),
+    });
+    const rlAfterPatch = await rlList();
+    check('速率限制规则原地更新：顺序/id 不变且 ratelimit 整体提交生效',
+      rlPatch.status === 200 && rlAfterPatch.length === 1 && rlAfterPatch[0].id === 'rl1'
+        && rlAfterPatch[0].description === '改过的限流规则' && rlAfterPatch[0].action === 'block'
+        && rlAfterPatch[0].ratelimit.period === 120
+        && rlAfterPatch[0].ratelimit.requests_per_period === 45
+        && rlAfterPatch[0].ratelimit.mitigation_timeout === 120,
+      JSON.stringify(rlAfterPatch).slice(0, 220));
+
+    const rlCreate = await fetch(`${cfBase}/rulesets/rs-rl/rules`, {
+      method: 'POST', headers: H,
+      body: JSON.stringify({
+        action: 'managed_challenge',
+        expression: '(http.request.uri.path eq "/search")',
+        description: '新增限流规则',
+        enabled: true,
+        ratelimit: { characteristics: ['ip.src'], period: 10, requests_per_period: 15, mitigation_timeout: 30 },
+      }),
+    });
+    const rlAfterCreate = await rlList();
+    const rlNew = rlAfterCreate.find((r) => r.description === '新增限流规则');
+    check('新增速率限制规则追加到末尾并保留完整 ratelimit 载荷',
+      rlCreate.status === 200 && rlAfterCreate.length === 2
+        && rlAfterCreate[0].id === 'rl1' && rlNew && rlNew.id !== 'rl1'
+        && rlNew.ratelimit.period === 10 && rlNew.ratelimit.requests_per_period === 15
+        && rlNew.ratelimit.mitigation_timeout === 30,
+      JSON.stringify(rlAfterCreate).slice(0, 240));
+
+    const rlToggleOff = await fetch(`${cfBase}/rulesets/rs-rl/rules/${encodeURIComponent(rlNew.id)}`, {
+      method: 'PATCH', headers: H,
+      body: JSON.stringify({
+        action: rlNew.action, expression: rlNew.expression, description: rlNew.description,
+        enabled: false, ratelimit: rlNew.ratelimit,
+      }),
+    });
+    const rlAfterToggle = await (await fetch(rlUrl, { headers: H })).json();
+    const rlToggled = (rlAfterToggle.result?.rules || []).find((r) => r.id === rlNew.id);
+    check('停用速率限制规则后 enabled=false 读回且阈值字段仍在',
+      rlToggleOff.status === 200 && rlToggled && rlToggled.enabled === false
+        && rlToggled.ratelimit.period === 10,
+      JSON.stringify(rlToggled).slice(0, 160));
+
+    const rlDel = await fetch(`${cfBase}/rulesets/rs-rl/rules/${encodeURIComponent(rlNew.id)}`, {
+      method: 'DELETE', headers: H,
+    });
+    const rlAfterDel = await rlList();
+    check('删除速率限制规则后列表只剩原有 rl1',
+      rlDel.status === 200 && rlAfterDel.length === 1 && rlAfterDel[0].id === 'rl1',
+      JSON.stringify(rlAfterDel.map((r) => r.id)));
   }
 
 }

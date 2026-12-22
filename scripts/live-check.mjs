@@ -159,6 +159,27 @@ async function checkReadOnly(ctx) {
       `min_tls=${sm.min_tls_version} tls1.3=${sm.tls_1_3} oe=${sm.opportunistic_encryption} hsts=${hsts ? 'object' : typeof sm.security_header}`);
   }
 
+  // WAF 速率限制规则：面板读 http_ratelimit 入口规则集的 ratelimit 字段（阈值/周期/缓解/特征）
+  const rl = await api(`/zones/${zone.id}/rulesets/phases/http_ratelimit/entrypoint`);
+  if (rl.status === 403) {
+    record('速率限制规则入口可读（http_ratelimit）', 'skip', '403（令牌无该权限）');
+  } else if (rl.status === 404) {
+    record('速率限制规则入口可读（http_ratelimit）', 'skip', '404：尚未创建限流规则集');
+  } else if (rl.status !== 200) {
+    record('速率限制规则入口可读（http_ratelimit）', 'fail', String(rl.status));
+  } else {
+    const rr = (rl.body && rl.body.result) || {};
+    const list = Array.isArray(rr.rules) ? rr.rules : null;
+    const r0 = list && list[0];
+    const lim = r0 && r0.ratelimit;
+    const okShape = !!rr.id && Array.isArray(list)
+      && (!r0 || (lim && Array.isArray(lim.characteristics) && typeof lim.period === 'number'
+        && typeof lim.requests_per_period === 'number'));
+    record('速率限制规则形状（ratelimit.characteristics / period / requests_per_period）',
+      okShape ? 'ok' : 'fail',
+      `${list ? list.length : '?'} 条${r0 ? `，含 ratelimit（period=${lim && lim.period}）` : '（空规则集）'}`);
+  }
+
   if (ctx.accountId) {
     const kv = await api(`/accounts/${ctx.accountId}/storage/kv/namespaces?per_page=5`);
     record('KV 命名空间可读', kv.status === 200 ? 'ok' : 'fail', String(kv.status));

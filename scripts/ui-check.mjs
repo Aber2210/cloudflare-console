@@ -2138,6 +2138,115 @@ try {
     else if (fwEdit.formReset !== '添加规则') errors.push('防火墙规则保存后没有退出编辑态');
     else console.log('防火墙规则编辑: 正常');
 
+    // ===== WAF 速率限制规则（http_ratelimit）：编辑 / 新增 / 停用 / 删除 =====
+    {
+      const rlFlow = await evaluate(`(async () => {
+        const waitFor = async (fn, ms = 6000) => {
+          for (let i = 0; i < ms / 150; i++) {
+            const v = fn();
+            if (v) return v;
+            await new Promise((r) => setTimeout(r, 150));
+          }
+          return null;
+        };
+        const editBtn = await waitFor(() => document.querySelector('[data-rl-edit="rl1"]'));
+        if (!editBtn) return { err: 'no-rl-rule' };
+        const rows0 = [...document.querySelectorAll('[data-rl-edit]')].length;
+        editBtn.click();
+        await new Promise((r) => setTimeout(r, 200));
+        const prefill = {
+          desc: document.getElementById('rl-desc').value,
+          expr: document.getElementById('rl-expr').value,
+          action: document.getElementById('rl-action').value,
+          req: document.getElementById('rl-req').value,
+          period: document.getElementById('rl-period').value,
+          mit: document.getElementById('rl-mit').value,
+        };
+        document.getElementById('rl-desc').value = 'UI 改过的限流规则';
+        document.getElementById('rl-action').value = 'block';
+        document.getElementById('rl-req').value = '42';
+        document.getElementById('rl-period').value = '120';
+        document.getElementById('rl-mit').value = '120';
+        document.getElementById('rl-add').click();
+        const back1 = await waitFor(() => {
+          const b = document.querySelector('[data-rl-edit="rl1"]');
+          const row = b && b.closest('tr');
+          return row && row.textContent.includes('UI 改过的限流规则') && !document.getElementById('rl-add').disabled ? row : null;
+        });
+        if (!back1) return { err: 'edit-not-reflected', prefill };
+        const zid = 'c'.repeat(32);
+        const t = localStorage.getItem('cf_token');
+        const acc = (await (await fetch('/api/accounts', { headers: { Authorization: 'Bearer ' + t } })).json()).accounts[0];
+        const rlUrl = '/api/cf/' + acc.id + '/zones/' + zid + '/rulesets/phases/http_ratelimit/entrypoint';
+        const readRules = async () => {
+          const j = await (await fetch(rlUrl, { headers: { Authorization: 'Bearer ' + t } })).json();
+          return (j.result && j.result.rules) || [];
+        };
+        const afterEdit = await readRules();
+        const e0 = afterEdit.find((r) => r.id === 'rl1');
+        document.getElementById('rl-desc').value = 'UI 新增限流';
+        document.getElementById('rl-expr').value = '(http.request.uri.path eq "/login")';
+        document.getElementById('rl-action').value = 'js_challenge';
+        document.getElementById('rl-req').value = '15';
+        document.getElementById('rl-period').value = '10';
+        document.getElementById('rl-mit').value = '30';
+        document.getElementById('rl-add').click();
+        const back2 = await waitFor(() => {
+          const rows = [...document.querySelectorAll('[data-rl-edit]')];
+          return rows.length === rows0 + 1 && !document.getElementById('rl-add').disabled ? rows : null;
+        });
+        if (!back2) return { err: 'add-not-reflected', prefill, afterEdit };
+        const afterAdd = await readRules();
+        const nw = afterAdd.find((r) => r.description === 'UI 新增限流');
+        if (!nw) return { err: 'new-rule-missing', afterAdd };
+        const tgl = document.querySelector('[data-rl-toggle="' + nw.id + '"]');
+        if (!tgl) return { err: 'no-toggle' };
+        tgl.click();
+        const offRow = await waitFor(() => {
+          const row = document.querySelector('[data-rl-toggle="' + nw.id + '"]');
+          return row && row.dataset.on === 'false' ? row : null;
+        });
+        const afterToggle = await readRules();
+        const nwOff = afterToggle.find((r) => r.id === nw.id);
+        const del = document.querySelector('[data-rl-del="' + nw.id + '"]');
+        if (!del) return { err: 'no-del' };
+        del.click();
+        const okBtn = await waitFor(() => document.querySelector('[data-modal-ok]'));
+        if (!okBtn) return { err: 'no-del-confirm' };
+        okBtn.click();
+        const back3 = await waitFor(() => {
+          const rows = [...document.querySelectorAll('[data-rl-edit]')];
+          return rows.length === rows0 && !document.querySelector('[data-modal-ok]') ? rows : null;
+        });
+        const afterDel = await readRules();
+        return {
+          rows0, prefill,
+          edited: e0 && { desc: e0.description, action: e0.action, period: e0.ratelimit && e0.ratelimit.period,
+            req: e0.ratelimit && e0.ratelimit.requests_per_period, mit: e0.ratelimit && e0.ratelimit.mitigation_timeout,
+            expr: e0.expression, enabled: e0.enabled },
+          added: nw && { action: nw.action, period: nw.ratelimit && nw.ratelimit.period,
+            req: nw.ratelimit && nw.ratelimit.requests_per_period, mit: nw.ratelimit && nw.ratelimit.mitigation_timeout,
+            chars: nw.ratelimit && nw.ratelimit.characteristics },
+          toggledOff: !!(nwOff && nwOff.enabled === false && nwOff.ratelimit && nwOff.ratelimit.period === 10),
+          delBack: !!back3, left: afterDel.map((r) => r.id),
+        };
+      })()`);
+      console.log('速率限制规则管理:', JSON.stringify(rlFlow));
+      if (rlFlow.err) errors.push(`速率限制规则流程中断（${rlFlow.err}）`);
+      else if (rlFlow.prefill.desc !== '登录接口限流' || rlFlow.prefill.req !== '30' || rlFlow.prefill.period !== '60') {
+        errors.push(`限流规则编辑没有回填原值（${JSON.stringify(rlFlow.prefill)}）`);
+      } else if (!rlFlow.edited || rlFlow.edited.desc !== 'UI 改过的限流规则' || rlFlow.edited.action !== 'block'
+        || rlFlow.edited.period !== 120 || rlFlow.edited.req !== 42 || rlFlow.edited.mit !== 120 || !rlFlow.edited.enabled) {
+        errors.push(`限流规则原地更新读回不对（${JSON.stringify(rlFlow.edited)}）`);
+      } else if (!rlFlow.added || rlFlow.added.action !== 'js_challenge' || rlFlow.added.period !== 10
+        || rlFlow.added.req !== 15 || rlFlow.added.mit !== 30 || !rlFlow.added.chars?.includes('ip.src')) {
+        errors.push(`新增限流规则读回不对（${JSON.stringify(rlFlow.added)}）`);
+      } else if (!rlFlow.toggledOff) errors.push('停用限流规则后接口读回 enabled=false 不对');
+      else if (!rlFlow.delBack || rlFlow.left.length !== rlFlow.rows0 || !rlFlow.left.includes('rl1')) {
+        errors.push(`删除新增限流规则后列表不对（${JSON.stringify(rlFlow.left)}）`);
+      } else console.log('速率限制规则管理: 正常');
+    }
+
     // ===== Email 路由：规则就地编辑 + 停用/启用 =====
     await evaluate(`location.hash = '#/email'`);
     await sleep(1800);
@@ -2598,6 +2707,31 @@ try {
     else if (!tlsEd.btn || !tlsEd.btn.dis) errors.push('editor 未被授权修改设置，却仍能点「应用」');
     else if (!tlsEd.toggle || !tlsEd.toggle.dis) errors.push('editor 未被授权修改设置，却仍能点开关');
     else if (tlsEd.age && !tlsEd.age.dis) errors.push('editor 未被授权修改设置，HSTS max_age 输入框却可编辑');
+
+    // 防火墙页：速率限制/防火墙规则是卡片局部重绘后渲染的，必须同样被写守卫置灰
+    await evaluate(`location.hash = '#/firewall'`);
+    let fwEd = null;
+    for (let i = 0; i < 32; i++) {
+      await sleep(250);
+      fwEd = await evaluate(`(() => {
+        const pick = (el) => el ? { dis: !!el.disabled, locked: el.classList.contains('is-locked'), title: el.title || '' } : null;
+        const add = document.getElementById('rl-add');
+        if (!add) return null;
+        return {
+          rlAdd: pick(add),
+          rlEdit: pick(document.querySelector('[data-rl-edit]')),
+          rlToggle: pick(document.querySelector('[data-rl-toggle]')),
+          fwAdd: pick(document.getElementById('f-add')),
+        };
+      })()`);
+      if (fwEd) break;
+    }
+    console.log('editor · 防火墙页:', JSON.stringify(fwEd));
+    if (!fwEd) errors.push('editor 的防火墙页没有渲染（前置失败，置灰断言不可信）');
+    else if (!fwEd.rlAdd || !fwEd.rlAdd.dis) errors.push('editor 未被授权修改规则，却仍能点限流「添加规则」');
+    else if (!fwEd.rlEdit || !fwEd.rlEdit.dis) errors.push('editor 未被授权修改规则，限流「编辑」按钮却可点');
+    else if (!fwEd.rlToggle || !fwEd.rlToggle.dis) errors.push('editor 未被授权修改规则，限流启停按钮却可点');
+    else if (!fwEd.fwAdd || !fwEd.fwAdd.dis) errors.push('editor 未被授权修改规则，防火墙「添加规则」却可点');
 
     // 自助操作不能被误伤：改自己的密码必须可点
     await evaluate(`location.hash = '#/settings'`);

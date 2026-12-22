@@ -137,6 +137,19 @@ const RULESETS = new Map([
     { id: 'fw1', action: 'block', expression: 'ip.src eq 203.0.113.1', description: '拦截测试 IP', enabled: true },
     { id: 'fw2', action: 'managed_challenge', expression: 'cf.client.bot', description: '质询爬虫', enabled: true },
   ]],
+  ['rs-rl', [{
+    id: 'rl1',
+    action: 'managed_challenge',
+    expression: '(http.request.uri.path eq "/login")',
+    description: '登录接口限流',
+    enabled: true,
+    ratelimit: {
+      characteristics: ['ip.src'],
+      period: 60,
+      requests_per_period: 30,
+      mitigation_timeout: 60,
+    },
+  }]],
 ]);
 const rulesOf = (rsId) => {
   if (!RULESETS.has(rsId)) RULESETS.set(rsId, []);
@@ -1043,10 +1056,14 @@ const server = http.createServer((req, res) => {
   if (/\/zones\/[a-f0-9]{32}\/rulesets\/phases\/http_request_firewall_custom\/entrypoint$/.test(url.pathname)) {
     return send(200, { success: true, result: { id: 'rs-fw', rules: rulesOf('rs-fw') } });
   }
+  if (/\/zones\/[a-f0-9]{32}\/rulesets\/phases\/http_ratelimit\/entrypoint$/.test(url.pathname)) {
+    return send(200, { success: true, result: { id: 'rs-rl', rules: rulesOf('rs-rl') } });
+  }
   {
     const rm = /^\/client\/v4\/zones\/([a-f0-9]{32})\/rulesets\/[^/]+\/rules(?:\/([^/]+))?$/.exec(url.pathname);
     if (rm) {
-      const list = rulesOf(url.pathname.split('/')[6]);
+      const rsid = url.pathname.split('/')[6];
+      const list = rulesOf(rsid);
       const ruleId = rm[2] ? decodeURIComponent(rm[2]) : null;
       let raw = '';
       req.on('data', (c) => { raw += c; });
@@ -1067,7 +1084,8 @@ const server = http.createServer((req, res) => {
           return send(200, { success: true, result: null });
         }
         if (!ruleId && req.method === 'POST') {
-          const rule = { id: `cr${list.length + 1}`, ...body, enabled: body.enabled !== false };
+          const prefix = rsid === 'rs-rl' ? 'rl' : rsid === 'rs-fw' ? 'fw' : 'cr';
+          const rule = { id: `${prefix}${list.length + 1}`, ...body, enabled: body.enabled !== false };
           list.push(rule);
           return send(200, { success: true, result: rule });
         }

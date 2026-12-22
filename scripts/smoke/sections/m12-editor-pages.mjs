@@ -300,6 +300,15 @@ export async function run() {
     check('editor 不能改 Zone 设置（TLS/HSTS 属管理员专属，fail-closed）',
       edSet.status === 403 && /不属于任何已授权区域/.test(edSetBody.error || ''),
       `${edSet.status} ${edSetBody.error}`);
+
+    const edRl = await fetch(`${base}/api/cf/${accId}/zones/${Z1}/rulesets/rs-rl/rules/rl1`, {
+      method: 'PATCH', headers: ed,
+      body: JSON.stringify({ action: 'block', expression: 'true' }),
+    });
+    const edRlBody = await edRl.json();
+    check('editor 不能改速率限制规则（Rulesets 写端点未登记写区域，fail-closed）',
+      edRl.status === 403 && /不属于任何已授权区域/.test(edRlBody.error || ''),
+      `${edRl.status} ${edRlBody.error}`);
   }
 
 

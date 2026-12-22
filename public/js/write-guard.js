@@ -155,6 +155,12 @@ export const WRITE_RULES = [
   ['#e-rule-add', null],
   ['[data-e-del]', null],
   ['#e-catch-all', null],
+  // 速率限制规则（http_ratelimit）：管理员专属写端点
+  ['#rl-add', null],
+  ['#rl-cancel', null],
+  ['[data-rl-edit]', null],
+  ['[data-rl-toggle]', null],
+  ['[data-rl-del]', null],
 
   // ---- 设置页：全局资源（对非管理员本来就不渲染，登记上作为兜底）----
   ['#bk-export', null],
