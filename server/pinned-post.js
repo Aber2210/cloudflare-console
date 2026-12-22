@@ -2,7 +2,7 @@
 //
 // 为什么单独一层：告警 Webhook、日志外发与 WebDAV 备份目标都要在连接后做同一件容易漏的事——
 // 只读有界响应体、超限立即销毁响应并结算、请求超时/连接错误/响应流错误/关闭都保证 Promise 只结算一次。
-// 历史 P0-2 / F12 就是多处同漏 settle 兜底：回包超限时 res.destroy() 不产生 end/error，
+// 历史 P0-2 的防挂死兜底就是多处同漏 settle 兜底：回包超限时 res.destroy() 不产生 end/error，
 // 告警的 running、日志外发的 flushing 与自动备份的 running 会永久卡死。
 //
 // 只收敛「连接建立之后」的公共骨架；连接怎么建、安全边界如何由调用方决定（安全模型不同，不能抹平）：
@@ -63,7 +63,7 @@ function boundedRequest({
       res.on('error', (e) => done(settleResult({
         status: res.statusCode, headers: res.headers || {}, err: e, source: 'response',
       })));
-      // F12：res.destroy() 既不产生 'end' 也不产生 'error'，Promise 会永远 pending。
+      // 防挂死兜底：res.destroy() 既不产生 'end' 也不产生 'error'，Promise 会永远 pending。
       // 'close' 是唯一能兜底的信号（且 done 幂等）：超限时在这里结算。
       res.on('close', () => {
         if (tooLarge) {

@@ -103,7 +103,7 @@ async function handle(ctx) {
               break;
             }
             if (count >= max) { cursor = null; break; }
-            // F14：客户端断开后不再继续打上游（每个 key 都是一次真实请求）
+            // KV 导出错误/断连处理：客户端断开后不再继续打上游（每个 key 都是一次真实请求）
             if (res.destroyed) { abortReason = '客户端已断开'; break; }
             const v = await cfRequest({
               token,
@@ -111,7 +111,7 @@ async function handle(ctx) {
               path: `/accounts/${cfAcc}/storage/kv/namespaces/${nsId}/values/${encodeURIComponent(key)}`,
               timeoutMs: 15000,
             });
-            // F14：cfRequest 在非 2xx 时不抛，错误体不能当值写进导出文件——
+            // KV 导出错误/断连处理：cfRequest 在非 2xx 时不抛，错误体不能当值写进导出文件——
             // 这份文件被导入端原样写回 KV，等于把上游错误文本变成真实数据。
             if (v.status < 200 || v.status >= 300) {
               failed.push({ key, status: v.status });
@@ -149,7 +149,7 @@ async function handle(ctx) {
         console.error('[kv-export]', e.message);
         if (!abortReason) abortReason = e.message;
         // 已经开始写响应体，改不了状态码：断开连接，客户端看到的是"未完成的下载"，
-        // 而不是一个"正常结束"却少了几行的文件（F14）
+        // 而不是一个"正常结束"却少了几行的文件（KV 导出错误/断连处理）
         res.destroy();
       } finally {
         store.audit({

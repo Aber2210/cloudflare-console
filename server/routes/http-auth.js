@@ -15,7 +15,7 @@ function safeEqual(a, b) {
 }
 
 const TRUST_PROXY = process.env.TRUST_PROXY === '1';
-// F2：XFF 的"最左"不可信——反向代理的常见写法 $proxy_add_x_forwarded_for 会把客户端
+// XFF/双维限流：XFF 的"最左"不可信——反向代理的常见写法 $proxy_add_x_forwarded_for 会把客户端
 // 自带的值原样保留在最左，取首段等于取攻击者填的字符串。改为从右往左数第 HOPS 跳
 // （右侧才是代理链真正追加出来的末端），默认 1 = 直连一层代理。
 const TRUST_PROXY_HOPS = (() => {
@@ -29,7 +29,7 @@ function clientIp(req) {
     const xff = req.headers['x-forwarded-for'];
     if (xff) {
       const hops = String(xff).split(',').map((s) => s.trim()).filter(Boolean);
-      // F2：从右侧取——左侧可以完全由客户端决定
+      // XFF/双维限流：从右侧取——左侧可以完全由客户端决定
       const picked = hops[hops.length - TRUST_PROXY_HOPS];
       if (picked) return picked;
     }

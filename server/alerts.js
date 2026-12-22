@@ -113,7 +113,7 @@ async function dailySeries(token, zoneTag, days = 8) {
 }
 
 // ---------- 四类评估器（证书/流量突增/5xx/Worker 异常率） ----------
-// 并发助手：保序、有界、不吞异常（异常让 evaluateRule 记账户错误，见 F29 语义）。
+// 并发助手：保序、有界、不吞异常（异常让 evaluateRule 记账户错误，见「证书读取失败降级」语义）。
 // 旧实现按 zone 逐个 await：单账户 30 个域名 × RTT（或 GraphQL 超时）会串行放大到分钟级。
 async function evalCertExpiry(rule, zones, token, acc, errors) {
   const parts = await mapLimitStrict(zones, ALERT_CONCURRENCY, async (z) => {
@@ -124,7 +124,7 @@ async function evalCertExpiry(rule, zones, token, acc, errors) {
       });
       packs = r.result || [];
     } catch (e) {
-      // F29：读不到证书包（多为 Token 缺 SSL:Read）不能静默 continue——
+      // 证书读取失败降级：读不到证书包（多为 Token 缺 SSL:Read）不能静默 continue——
       // 那会让规则永远 no-items、界面显示"一切正常"，典型的假阴性。
       // 收进结果数组后按 zone 原顺序进 errors，让 evaluateRule 走 status='error'。
       return { error: `${z.name}: 读取证书失败：${e.message}` };
@@ -299,7 +299,7 @@ async function evaluateRule(rule, { force = false } = {}) {
     }
 
     try {
-      // 第 5 个参数是账户级错误收集器：评估器自己捕获的"读不到"也要能让规则变成 error（F29）
+      // 第 5 个参数是账户级错误收集器：评估器自己捕获的"读不到"也要能让规则变成 error（证书读取失败降级）
       const part = await EVALUATORS[rule.type](rule, targets, token, acc, errors);
       part.forEach((it) => {
         if (items.length < MAX_ITEMS) items.push({ ...it, account: acc.name, accId: acc.id });
@@ -359,7 +359,7 @@ async function evaluateRule(rule, { force = false } = {}) {
 }
 
 // ---------- 调度 ----------
-// F12：互斥用"带租约"的标志，而不是纯布尔。任何未预见的 stall（旧版 postJson 就会）
+// 防挂死兜底：互斥用"带租约"的标志，而不是纯布尔。任何未预见的 stall（旧版 postJson 就会）
 // 都会让 running 永久为真，此后所有评估都返回 busy —— 只能重启容器。
 //
 // R2-5：
@@ -380,7 +380,7 @@ let timer = null;
 async function runOnce({ ruleId = null, force = false } = {}) {
   const got = runLease.tryAcquire(LEASE_MS);
   if (got.busy) {
-    // F15：把开始时间带出去，路由层据此回 409 并告诉用户已经等了多久
+    // 告警忙碌 409：把开始时间带出去，路由层据此回 409 并告诉用户已经等了多久
     return { busy: true, startedAt: got.startedAt, rules: [] };
   }
   const mine = got.token;

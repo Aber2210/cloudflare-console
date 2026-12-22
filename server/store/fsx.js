@@ -10,7 +10,7 @@ const CONFIG_FILE = path.join(DATA_DIR, 'config.json');
 const ACCOUNTS_FILE = path.join(DATA_DIR, 'accounts.json');
 const USERS_FILE = path.join(DATA_DIR, 'users.json');
 const AUDIT_FILE = path.join(DATA_DIR, 'audit.jsonl');
-// F-02：链尾锚点。哈希链只有前向引用，"删最后 N 行"不会破坏任何剩余记录，
+// 链尾锚点。哈希链只有前向引用，"删最后 N 行"不会破坏任何剩余记录，
 // 因此必须有一个**独立于链本身**的"应该有多少条 / 尾哈希是什么"的记录。
 const AUDIT_ANCHOR_FILE = path.join(DATA_DIR, 'audit-anchor.json');
 const ALERTS_FILE = path.join(DATA_DIR, 'alerts.json');
@@ -155,7 +155,7 @@ function preRestoreHint() {
 }
 
 /**
- * 多文件事务写（F11）：先把**所有**目标写成 tmp 并 fsync，全部成功后再依次 rename；
+ * 多文件事务写（失败整体回滚）：先把**所有**目标写成 tmp 并 fsync，全部成功后再依次 rename；
  * 任一 rename 失败就用"操作开始前的内存快照"回滚，抛 500。
  *
  * 为什么不能靠 .bak：它只保留"上一版"，而且随时会被下一次 saveXxx 覆盖；
@@ -216,7 +216,7 @@ function writeJsonSet(entries) {
         try {
           if (s.existed) {
             const tmp = path.join(DATA_DIR, `.${path.basename(s.file)}.${crypto.randomUUID()}.tmp`);
-            rollbackTmps.push(tmp); // F-09：先登记再写，回滚自身失败时才清得掉
+            rollbackTmps.push(tmp); // 回滚前登记临时文件：先登记再写，回滚自身失败时才清得掉
             fs.writeFileSync(tmp, s.text, { mode: 0o600 });
             fs.renameSync(tmp, s.file);
           } else {

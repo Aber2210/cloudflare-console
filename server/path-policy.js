@@ -62,14 +62,14 @@ const KV_VALUE_SEGMENT = /^\/accounts\/[\w-]+\/storage\/kv\/namespaces\/[\w-]+\/
  * 通用代理路径的归一化与安全判定。
  * 返回 `{ ok: true, path }`（path 为解码后的判定路径）或 `{ ok: false, status, error }`。
  *
- * F1：安全判定必须作用在"上游解码后真正会走的路径"上。WHATWG URL 不解码 %2F/%2e，
+ * 路径段安全：安全判定必须作用在"上游解码后真正会走的路径"上。WHATWG URL 不解码 %2F/%2e，
  * 于是 includes('..')、SENSITIVE_RE、/zones/<id>/ 全部失配，请求却照样被转发。
  * 这里先解码，再用解码结果做全部判定；同时拒绝会改变路径结构的编码：
  *   %5C / %2E / %25 一律拒绝（反斜杠、编码的点段、二次解码的入口）；
  *   %2F 只对"单个键值段"放行（见 KV_VALUE_SEGMENT）。
  * 为什么不干脆拒绝所有 %：Email Routing 的地址里 @ 被编码成 %40，一刀切会打断功能。
  *
- * F33：连续斜杠也是同一类"守卫与上游看到的不是同一条路径"。//user/tokens 既躲开 SENSITIVE_RE
+ * 双斜杠拒绝：连续斜杠也是同一类"守卫与上游看到的不是同一条路径"。//user/tokens 既躲开 SENSITIVE_RE
  * （锚点是 ^/user/），又会被 nginx 的 merge_slashes 合并成 /user/tokens——实测能返回 200 并真的打到
  * 令牌铸造端点。CF 的端点里没有空段，直接拒绝，不要试图"归一化后放行"。
  */

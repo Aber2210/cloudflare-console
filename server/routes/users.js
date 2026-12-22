@@ -70,7 +70,7 @@ async function handle(ctx) {
       const id = m[1];
       if (method === 'PUT') {
         const body = await readJsonBody(req, 64 * 1024);
-        // F16：非法角色必须显式 400。静默忽略会返回 200 + 旧的权限，调用方以为改成功了。
+        // 角色写入口校验：非法角色必须显式 400。静默忽略会返回 200 + 旧的权限，调用方以为改成功了。
         if (body.role !== undefined && !['viewer', 'editor', 'admin'].includes(body.role)) {
           return json(res, 400, { error: '未知角色' });
         }

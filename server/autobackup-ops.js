@@ -29,7 +29,7 @@ async function listOwn(creds, st) {
 
 /** 只保留最近 retain 份（key 里带 UTC 时间戳，字典序即时间序） */
 async function pruneOld(creds, st, keepKey) {
-  // F-03：双保险。即使调用方绕过了 checkPrefix，也绝不按整桶淘汰。
+  // 自动备份前缀非空：双保险。即使调用方绕过了 checkPrefix，也绝不按整桶淘汰。
   if (!st.prefix) {
     console.error('[autobackup] 前缀为空，已跳过淘汰（避免作用到整桶）');
     return 0;

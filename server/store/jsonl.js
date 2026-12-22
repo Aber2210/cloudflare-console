@@ -62,7 +62,7 @@ function rotateJsonl(file, keep) {
 const chainCache = new Map(); // file → 最后一条的 h
 
 /**
- * F-02：链尾锚点（`audit-anchor.json`）。
+ * 链尾锚点（`audit-anchor.json`）。
  *
  * 为什么必须有：`p`/`h` 只保证"改中间行会断链"，**删掉最后 N 行不会**——
  * 剩下的记录依然自洽，`verify` 会报"全部完好"。锚点把"应该有多少条、尾哈希是什么"
@@ -252,7 +252,7 @@ function appendJsonl(file, rec, { maxBytes, keep, tag }) {
       chainCache.set(file, { h: built.h, size: st.size, mtimeMs: st.mtimeMs });
     } catch { chainCache.delete(file); }
     if (isAudit) {
-      // F-02 的锚点，b05 演练后改为**节流落盘**：原先每条审计都 tmp+rename 一次，
+      // 链尾锚点，b05 演练后改为**节流落盘**：原先每条审计都 tmp+rename 一次，
       // 3000 条实测 77 秒（约 39 条/秒）——Windows 上每次 rename 都要过一遍杀软。
       // 现在只在内存里推进，最多每 AUDIT_ANCHOR_FLUSH_MS 落一次盘；
       // 掉电最多丢"最后 0.5 秒内的条数"，而 verify 只对"实际少于锚点"告警，
@@ -308,7 +308,7 @@ function verifyAuditChain() {
     out.push({ file: path.basename(file), entries, chained: entries - legacy, legacy, brokenAt });
   }
 
-  // F-02：与链尾锚点对账。链本身只能发现"中间被改/被删"，发现不了尾部截断与整份删除。
+  // 审计链尾锚点：与链尾锚点对账。链本身只能发现"中间被改/被删"，发现不了尾部截断与整份删除。
   const anchor = getAuditAnchor();
   const live = out.find((r) => r.file === path.basename(AUDIT_FILE));
   const liveEntries = live ? live.entries : 0;

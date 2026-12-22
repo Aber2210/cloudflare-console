@@ -60,7 +60,7 @@ function runScryptQueued(job) {
 }
 
 /**
- * F-10：异步版。scryptSync 在请求线程里跑 0.33 秒 = 全进程停摆（含健康检查与代理），
+ * 异步 scrypt：异步版。scryptSync 在请求线程里跑 0.33 秒 = 全进程停摆（含健康检查与代理），
  * 而建用户 / 改密是**任何已登录用户**都能触发的动作。启动路径仍用同步版（一次性、无并发）。
  */
 async function hashPasswordAsync(password, salt) {
@@ -105,7 +105,7 @@ async function verifyPasswordAsync(password, salt, expectedHash, n) {
 }
 
 // 用于用户名不存在时消耗等量计算，消除时序侧信道。
-// F-10：改为惰性生成——模块加载期跑一次 scrypt 会拖慢启动，且它对任何请求都没有价值。
+// 异步 scrypt：改为惰性生成——模块加载期跑一次 scrypt 会拖慢启动，且它对任何请求都没有价值。
 // 生成也走异步（并复用并发闸门）：首次失败登录不再同步阻塞事件循环约 433ms。
 let DUMMY = null;
 let dummyPromise = null;

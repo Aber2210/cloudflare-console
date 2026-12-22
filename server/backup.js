@@ -252,7 +252,7 @@ async function restorePackage(pkg, passphrase) {
     // 每个用户的会话版本也换掉：即便 jwtSecret 被还原，旧会话也不会复活
     const users = st.users.map((u) => ({ ...u, sessionVersion: randomId(12) }));
 
-    // ④ 落盘并重新加载（replaceState 内部是跨文件事务：任一失败会回滚到操作前，F11）
+    // ④ 落盘并重新加载（replaceState 内部是跨文件事务：任一失败会回滚到操作前，跨文件事务回滚）
     store.replaceState({ config, users, accounts: st.accounts, alerts: st.alerts });
 
     // 域名 id → 域名 的反查缓存整批失效（凭据可能整批换了）

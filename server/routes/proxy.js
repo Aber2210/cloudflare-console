@@ -87,7 +87,7 @@ async function handle(ctx) {
       // （白名单按 id 判定；通配模式需要把 id 反查成域名，可能触发一次带缓存的上游查询）
       const allowZones = store.zoneAllowList(auth.user, accId);
       if (allowZones !== null) {
-        // F1：用解码后的路径做域名命中判定（zHit），否则 zones%2F<id> 会绕过授权
+        // 路径段安全：用解码后的路径做域名命中判定（zHit），否则 zones%2F<id> 会绕过授权
         const zHit = /(?:^|\/)zones\/([a-f0-9]{32})(?:\/|$)/i.exec(judgedPath);
         if (zHit && !(await zoneAccess.allows(auth.user, accId, zHit[1]))) {
           return json(res, 403, { error: '当前账户未被授权访问该域名' });
@@ -99,7 +99,7 @@ async function handle(ctx) {
             error: '当前账户的域名授权受限，不能使用通用 GraphQL 透传；请使用「流量分析」页。',
           });
         }
-        // F13 + F4：受限账号的 /zones 列表单独处理（服务端聚合 + 过滤，且非 JSON 一律 502）
+        // 受限域名列表聚合与非 JSON 处理：受限账号的 /zones 列表单独处理（服务端聚合 + 过滤，且非 JSON 一律 502）
         if (method === 'GET' && /^\/zones\/?$/i.test(judgedPath)) {
           return await sendRestrictedZoneList(res, {
             user: auth.user, accId, apiPath, token, url,
@@ -132,7 +132,7 @@ async function handle(ctx) {
       if (upstream.headers['cf-ray']) hdrs['X-CF-Ray'] = upstream.headers['cf-ray'];
       if (upstream.headers['content-disposition']) hdrs['Content-Disposition'] = upstream.headers['content-disposition'];
 
-      // 说明：受限账号的 GET /zones 已在上面走 sendRestrictedZoneList（F13/F4），
+      // 说明：受限账号的 GET /zones 已在上面走 sendRestrictedZoneList（受限域名列表聚合与非 JSON 处理），
       // 这里只剩管理员/不受限账号，原样透传上游分页与结果。
 
       if (method !== 'GET') {

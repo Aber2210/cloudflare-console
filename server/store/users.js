@@ -130,7 +130,7 @@ function normalizeScope(scope, accountIds) {
 }
 
 /**
- * F-10：改为异步——scrypt 放在请求线程会让整个进程停摆 0.33 秒。
+ * 异步 scrypt：改为异步——scrypt 放在请求线程会让整个进程停摆 0.33 秒。
  * 注意重名检查必须在 await **之后**再做一次：await 期间另一个请求可能已经建了同名用户。
  */
 async function addUser({ username, password, role, accountIds, scope }) {
@@ -168,7 +168,7 @@ function updateUser(id, patch) {
   const u = findUserById(id);
   if (!u) return null;
   if (patch.role !== undefined) {
-    // F16：store 是唯一的写入口，必须自守。白名单缺 editor 时，admin→editor 的
+    // 角色写入口校验：store 是唯一的写入口，必须自守。白名单缺 editor 时，admin→editor 的
     // "降权"会静默无效（200 + 仍然持有全部管理员权限）；非法值也必须显式报错，
     // 而不是悄悄跳过——"权限回收失败"不能伪装成成功。
     if (!['admin', 'editor', 'viewer'].includes(patch.role)) {

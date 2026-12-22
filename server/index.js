@@ -19,7 +19,7 @@ const PORT = Number(process.env.PORT || 8080);
 const HOST = process.env.HOST || '0.0.0.0';
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const REQUIRE_TLS = process.env.REQUIRE_TLS === '1';
-// F5：Location 拼接必须先确认 Host 不是攻击者可控的任意串（含 / @ 之类）。
+// Host 校验：Location 拼接必须先确认 Host 不是攻击者可控的任意串（含 / @ 之类）。
 // 有 PUBLIC_ORIGIN 时优先用它——部署者显式声明的绝对来源，天然不受 Host 头影响。
 const PUBLIC_ORIGIN = String(process.env.PUBLIC_ORIGIN || '').trim().replace(/\/+$/, '');
 const HOST_RE = /^[A-Za-z0-9.\-]+(:\d{1,5})?$/;
@@ -89,7 +89,7 @@ async function handleRequest(req, res) {
       let origin = PUBLIC_ORIGIN;
       if (!origin) {
         const host = String(req.headers.host || '');
-        // F5：Host 不合法时回 421，而不是"相对跳转"——相对跳转会掩盖反向代理配置错误，
+        // Host 校验：Host 不合法时回 421，而不是"相对跳转"——相对跳转会掩盖反向代理配置错误，
         // 让"HTTPS 没生效"看起来像正常工作。
         if (!HOST_RE.test(host)) {
           res.writeHead(421, { 'Content-Type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS });
@@ -122,7 +122,7 @@ async function handleRequest(req, res) {
     try {
       rel = path.normalize(decodeURIComponent(url.pathname)).replace(/^([/\\])+/, '');
     } catch {
-      // F7：非法百分号编码（如 %c0%ae）会让 decodeURIComponent 抛 URIError。
+      // 坏编码返回 400：非法百分号编码（如 %c0%ae）会让 decodeURIComponent 抛 URIError。
       // 那是客户端请求有问题，不是服务器内部错误——回 400，别让日志里堆一片 [server] URIError。
       res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS });
       return res.end('Bad Request');

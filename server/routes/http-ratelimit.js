@@ -11,7 +11,7 @@ const WRITE_RATE_PER_MIN = (() => {
   return Math.min(Math.max(Math.round(n), 1), 10000);
 })();
 const writeBuckets = new Map(); // `${ip}|${userId}` / `user|${userId}` → { tokens, at }
-// F32：无上限的 Map 是内存增长的入口。IP 维度在 TRUST_PROXY=1 时可被客户端伪造，
+// 写令牌桶 Map 上限：无上限的 Map 是内存增长的入口。IP 维度在 TRUST_PROXY=1 时可被客户端伪造，
 // 因此必须有硬上限：超限按插入序淘汰最旧的一批（与 zoneaccess 的缓存同款写法）。
 // 用户维度的键数量天然受用户数限制，真正会膨胀的是 IP 维度。
 const WRITE_BUCKET_MAX = 10000;
@@ -40,7 +40,7 @@ function takeWriteToken(key, now) {
   return true;
 }
 
-// F2：双维令牌桶。IP 来自客户端提交的 XFF（可伪造），而「用户」维度伪造不了；
+// XFF/双维限流：双维令牌桶。IP 来自客户端提交的 XFF（可伪造），而「用户」维度伪造不了；
 // 两个桶都有 token 才放行，于是换 IP 不能把写限流整体甩掉。
 function takeWriteTokens(ip, userId, now) {
   const byIp = takeWriteToken(`${ip}|${userId}`, now);
@@ -50,7 +50,7 @@ function takeWriteTokens(ip, userId, now) {
 
 // ---------- 登录限流（双维度 + 全局兜底 + TTL 清理） ----------
 const attempts = new Map(); // `${ip}|${user}` → { fails, lockedUntil, last }
-// F3：全局兜底按网段聚合，而不是全体共用一个计数器——否则任何人发 40 次失败就能锁死
+// 全局失败按网段兜底：全局兜底按网段聚合，而不是全体共用一个计数器——否则任何人发 40 次失败就能锁死
 // 所有用户（含管理员）的登录入口，且可持续续期。
 const globalFails = new Map(); // 网段 → { fails, windowStart }
 const MAX_FAILS = 5;
@@ -63,7 +63,7 @@ const GLOBAL_MAX_FAILS = 40;
 // （$http_x_forwarded_for），IP 完全由客户端决定；② IPv6 下按 /64 聚合，攻击者可跨 /64
 // 轮换。两种情况下同一账号的可尝试次数从 5 次变成"每个 IP 5 次"。
 // 阈值放宽到 20 次 / 5 分钟，且**只作用于失败响应**：正确口令永远能登录——
-// 宁可让爆破脚本多刷一些 401，也不能让任何人用失败次数把某个账号锁死（F3 的教训）。
+// 宁可让爆破脚本多刷一些 401，也不能让任何人用失败次数把某个账号锁死（全局失败按网段兜底的教训）。
 const userFails = new Map(); // `u|${username}` → { fails, windowStart, last }
 const USER_FAILS_MAX = 20;
 const USER_WINDOW_MS = 5 * 60 * 1000;

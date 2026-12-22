@@ -38,12 +38,12 @@ export function policyCases() {
   ok('KV 键名以 .. 结尾（非 .. 段）放行', '/accounts/acc1/storage/kv/namespaces/ns1/values/a..',
     '/accounts/acc1/storage/kv/namespaces/ns1/values/a..');
 
-  // ---- checkProxyPath：连续斜杠（F33）----
+  // ---- checkProxyPath：连续斜杠（双斜杠拒绝）----
   bad('连续斜杠 //user/tokens', '//user/tokens', '路径不能包含连续的斜杠');
   bad('中间连续斜杠', '/zones//x', '路径不能包含连续的斜杠');
   bad('编码 %2F 连续展开仍被结构编码检查拦住', '/user%2F%2Ftokens', '路径不能包含会改变路径结构的百分号编码，请直接使用未编码的端点路径');
 
-  // ---- checkProxyPath：编码结构（F1 / R2-4）----
+  // ---- checkProxyPath：编码结构（路径段安全 / R2-4）----
   bad('%2E 编码的点（任意位置）', '/zones%2Ehtml', '路径不能包含会改变路径结构的百分号编码，请直接使用未编码的端点路径');
   bad('%2e 小写变体', '/a%2eb', '路径不能包含会改变路径结构的百分号编码，请直接使用未编码的端点路径');
   bad('%5C 编码的反斜杠', '/a%5Cb', '路径不能包含会改变路径结构的百分号编码，请直接使用未编码的端点路径');

@@ -59,7 +59,7 @@ function normalize(raw) {
 const BUCKET_RE = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
 
 /**
- * F-03：前缀**不能为空**。
+ * 自动备份前缀非空：前缀**不能为空**。
  *
  * 旧实现把空串当合法值 `return ''`，于是 `listObjects({prefix:''})` 列出整桶，
  * `KEY_RE` 又允许任意目录深度——retain 淘汰时会把别的实例/租户前缀下的备份一起删掉。

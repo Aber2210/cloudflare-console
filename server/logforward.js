@@ -73,7 +73,7 @@ if (RAW_URL) {
 let queue = [];
 let seq = 0;
 const flushLease = createLease('logforward', { staleNote: '强制释放' });
-// F12：互斥标志的租约时长。超过它视为上一轮已死，强制释放（并留一条带 stale 的日志）。
+// 防挂死兜底：互斥标志的租约时长。超过它视为上一轮已死，强制释放（并留一条带 stale 的日志）。
 // R2-5：max(30min, 3×发送间隔)——间隔是"多久必须发一次"的语义（FLUSH_MS），
 // 单次 flush 的最坏耗时（BATCH 条 × 10s 超时 + 退避）应当明显小于租约。
 const LEASE_MS = Math.max(30 * 60 * 1000, 3 * FLUSH_MS);
@@ -164,7 +164,7 @@ function isRetryable(r) {
 
 async function flush() {
   if (mode !== 'on') return;
-  // F12：租约而不是纯布尔——一次卡住（旧版 postBatch 在响应体超限时永不 settle）
+  // 防挂死兜底：租约而不是纯布尔——一次卡住（旧版 postBatch 在响应体超限时永不 settle）
   // 会让 flushing 永久为真，队列再也发不出去，只能重启。
   // R2-5：租约带持有者令牌（leaseSeq）并走单调时钟；被接管的旧 flush 结束时不能
   // 清掉新持有者的锁，否则两个 worker 会同时消费同一个队列（乱序 + 重复投递）。

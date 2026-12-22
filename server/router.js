@@ -32,7 +32,7 @@ async function handleApi(req, res, parsedUrl = null) {
     if (!auth) return;
     ctx.auth = auth;
 
-    // F10：首登强制改密是**服务端事实**，不只是界面上的一句提示。
+    // 首登强制改密：首登强制改密是**服务端事实**，不只是界面上的一句提示。
     // 新建账号与随机初始管理员口令都是 mustChangePassword=true；只放行改密、
     // 读自身信息与登出，避免"共享初始口令"长期可用。
     if (auth.user.mustChangePassword && !['/me', '/password', '/logout'].includes(p)) {
@@ -43,7 +43,7 @@ async function handleApi(req, res, parsedUrl = null) {
     }
 
     // 写操作节流（登录有独立的双维度限流；这里管的是登录之后的写）
-    // F2：IP 与用户两个维度都取 token，任一耗尽即 429
+    // XFF/双维限流：IP 与用户两个维度都取 token，任一耗尽即 429
     if (method !== 'GET' && method !== 'HEAD' && p !== '/logout') {
       if (!takeWriteTokens(clientIp(req), auth.user.id, clock.now())) {
         return json(res, 429, { error: '写操作过于频繁，请稍后重试' }, {

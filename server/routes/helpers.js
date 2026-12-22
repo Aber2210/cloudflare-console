@@ -142,7 +142,7 @@ function zoneListCacheSet(key, payload) {
 }
 
 /**
- * F13：受限账号的域名列表由服务端聚合分页后过滤。
+ * 受限域名列表聚合：受限账号的域名列表由服务端聚合分页后过滤。
  *
  * 旧实现只过滤"上游当前页"并把 total_pages 钉成 1——上游分页与"过滤后的可见集合"
  * 根本不是同一个坐标系，于是凭据下超过 50 个域名时，授权域名只要不在第 1 页，
@@ -150,7 +150,7 @@ function zoneListCacheSet(key, payload) {
  * 这里按客户端请求的 page/per_page 循环取上游页（最多 5 页 / 250 个域名），
  * 过滤后本地切片，并如实返回 total_count / total_pages / scan_capped。
  *
- * F4：过滤依赖可解析的 JSON；上游回了 HTML 之类的 200 时直接 502，
+ * 受限域名非 JSON 处理：过滤依赖可解析的 JSON；上游回了 HTML 之类的 200 时直接 502，
  * 绝不把未过滤的原始响应体透给受限账号（fail-open 就是把授权过滤交给上游的 content-type）。
  */
 async function sendRestrictedZoneList(res, { user, accId, apiPath, token, url }) {

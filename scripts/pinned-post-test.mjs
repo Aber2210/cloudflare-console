@@ -101,7 +101,7 @@ export async function runPinnedPostTests(log = null) {
       add('非 2xx → ok=false、status=503', v.ok === false && v.status === 503 && !v.error, JSON.stringify(v));
     }
 
-    // 3) 响应体超过默认 8KB → 销毁响应并在有限时间内结算（F12 兜底）
+    // 3) 响应体超过默认 8KB → 销毁响应并在有限时间内结算（防挂死兜底）
     {
       const { v, ms } = await timed(() => post(stub.port, '/big'));
       add('响应体超过默认 8KB → 状态 200 + error=响应体超过限制',

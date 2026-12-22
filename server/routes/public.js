@@ -54,7 +54,7 @@ async function handle(ctx) {
         permOk = false;
         permErr = String(e.code || e.message);
       }
-      // F6：deep=1 会真实落盘（慢盘上是秒级写），不能让匿名请求按需驱动。
+      // deep 探测鉴权：deep=1 会真实落盘（慢盘上是秒级写），不能让匿名请求按需驱动。
       // 只对已鉴权且 admin 生效；其余一律读缓存（后台每 60s 已经在测）。
       const wantsDeep = url.searchParams.get('deep') === '1';
       const deepAuth = wantsDeep ? getAuth(req) : null;
@@ -86,7 +86,7 @@ async function handle(ctx) {
 
       // 全局兜底：防止分布式爆破。**它只决定"失败响应回什么"**——判定必须在口令校验
       // 之后（见下面的 g.fails 分支），否则正确口令也会被一起拒掉，等于谁都能用 40 次
-      // 失败锁死全体用户的登录入口（F3）。
+      // 失败锁死全体用户的登录入口（全局失败按网段兜底）。
       const now = clock.now();
       const gkey = globalKeyOf(ip);
       let g = globalFails.get(gkey);
@@ -151,7 +151,7 @@ async function handle(ctx) {
           mustChangePassword: !!user.mustChangePassword,
           version: APP_VERSION,
           recovered: recoveries.length > 0,
-          // F8：恢复明细（内部文件名 + 时间戳）只对管理员可见，普通账号只知道"发生过一次恢复"。
+          // 恢复明细权限：恢复明细（内部文件名 + 时间戳）只对管理员可见，普通账号只知道"发生过一次恢复"。
           // 否则 viewer 也能看出数据卷曾被回滚/损坏、哪些文件、什么时候。
           ...(user.role === 'admin'
             ? { recoveries: recoveries.map((r) => ({ file: r.file, corrupt: r.corrupt, at: r.at })) }

@@ -18,7 +18,7 @@ let stateEpoch = 0;
 function getStateEpoch() { return stateEpoch; }
 
 /**
- * F-01：`config.json` 缺失 ≠ 首次启动。
+ * 配置缺失回退：`config.json` 缺失 ≠ 首次启动。
  *
  * `readJson()` 把所有 ENOENT 都当"新装"，于是部分恢复 / 误删 / 单文件挂载漏配这类
  * **只丢一个文件**的事故，会被静默当成全新实例：生成新的 encKey，而 accounts.json 里
@@ -42,7 +42,7 @@ function configBackupText() {
 /**
  * b03 / N-06：这条密钥能不能解开 accounts.json 里已有的密文。
  *
- * F-01 只保证"不凭空换钥匙"，但它默认 `.bak` 就是与 accounts 同代的那一份。
+ * 配置缺失回退只保证"不凭空换钥匙"，但它默认 `.bak` 就是与 accounts 同代的那一份。
  * 恢复动作可能只回滚 config.json（于是拿到更早一代的钥匙），此时"能解析"不等于"能用"——
  * 启动后每个账户都会 409，而用户看到的第一句提示是"删除账户重新录入"。
  * 所以在**采用**任何非当前配置之前，先用它解一条真密文。
@@ -91,7 +91,7 @@ function assertConfigPresentOrRecoverable() {
   const bakCfg = bakTxt ? JSON.parse(bakTxt) : null;
 
   // ① 环境变量提供了密钥：钥匙不随数据卷走，重建配置不会换钥匙。
-  //    b03 修正：这种部署下 F-01 的"一律拒启"是过度反应（会把可用的实例拦在门外），
+  //    b03 修正：这种部署下配置缺失回退的"一律拒启"是过度反应（会把可用的实例拦在门外），
   //    但仍要证明这把环境密钥真的能解开现有密文。
   if (envKey) {
     const probe = keyOpensAccounts(envKey);

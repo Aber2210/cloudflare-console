@@ -75,7 +75,7 @@ function readiness(st) {
     if (!st.s3.bucket) missing.push('存储桶');
     if (!st.s3.accessKeyId || !st.s3.secret) missing.push('Access Key');
   }
-  // F-03：存量配置可能是空串（旧版本允许），必须显式报缺，否则会静默按整桶淘汰
+  // 自动备份前缀非空：存量配置可能是空串（旧版本允许），必须显式报缺，否则会静默按整桶淘汰
   if (!st.prefix) missing.push('对象前缀');
   if (ext.error) missing.push(`备份口令（${ext.error}）`);
   else if (!ext.pending && !hasPassphrase(st)) missing.push('备份口令');
@@ -259,7 +259,7 @@ function updateConfig(patch) {
   return publicState();
 }
 
-// F12：互斥标志带租约。一次卡住（旧版 webdav 在响应体超限时永不 settle）会让
+// 防挂死兜底：互斥标志带租约。一次卡住（旧版 webdav 在响应体超限时永不 settle）会让
 // running 永久为真，自动备份再也不跑、手动触发永远 409，只能重启。
 //
 // R2-5：租约带持有者令牌（leaseSeq）+ 单调时钟，写法与 alerts / logforward 一致。
@@ -479,5 +479,5 @@ module.exports = {
   start, stop, schedule, publicState, updateConfig, runOnce, testConnection,
   load, readiness, configured, externalPass, resolvePassphrase,
 };
-// 仅供断言使用（F-03 的前缀淘汰面必须在 base/fixed 上可复跑）
+// 仅供断言使用（自动备份前缀非空的前缀淘汰面必须在 base/fixed 上可复跑）
 module.exports.__internals = { checkPrefix, pruneOld };

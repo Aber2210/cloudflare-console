@@ -368,7 +368,7 @@ skip('变量路径的写入', '由 store.js 的 DATA_DIR 派生，静态无法�
   if (backRefs.length) fail('core.js 不反向依赖视图层', backRefs.join(', '));
   else ok('core.js 不反向依赖视图层（模块图无环）');
 
-  // F28：上面那条只是 3 个字面量 grep，core↔shell 互引、两个 view 互引这类真环抓不到。
+  // 模块图环检测：上面那条只是 3 个字面量 grep，core↔shell 互引、两个 view 互引这类真环抓不到。
   // 解析所有前端模块的相对 import 建图，跑 DFS 找环（环存在时打印完整路径）。
   {
     const graph = new Map();

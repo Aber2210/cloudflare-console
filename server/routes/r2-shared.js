@@ -24,7 +24,7 @@ function validObjectKey(k) {
   if (typeof k !== 'string' || !k.length) return false;
   if (Buffer.byteLength(k, 'utf8') > 1024) return false;
   if (/[\u0000-\u001f\u007f]/.test(k)) return false; // 禁止控制字符（含换行）
-  // F1：拒绝任何一段恰为 ".." 的键。只拒绝"段"而不是"子串"：文件名里出现两个点
+  // 路径段安全：拒绝任何一段恰为 ".." 的键。只拒绝"段"而不是"子串"：文件名里出现两个点
   //（release..notes）是合法的，而 a/../../etc 这种越出桶前缀的路径必须拒绝。
   if (k.split(/[\\/]/).some((seg) => seg === '..')) return false;
   return true;

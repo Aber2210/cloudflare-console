@@ -14,7 +14,7 @@ const logForward = require('../logforward');
 const { cfCall, cfRequest } = require('../cf');
 const { zoneDailyQuery, assertGraphqlOk } = require('../graphql');
 
-/** 告警评估忙碌时的统一 409 响应（F15：不能回 200 + 空结果伪装成"评估完成"） */
+/** 告警评估忙碌时的统一 409 响应（告警忙碌 409：不能回 200 + 空结果伪装成"评估完成"） */
 function busyJson(res, r) {
   const secs = Math.max(1, Math.round((clock.now() - (r.startedAt || clock.now())) / 1000));
   return json(res, 409, { error: `上一轮评估仍在进行（已 ${secs} 秒），请稍后再试` });
@@ -148,7 +148,7 @@ async function handle(ctx) {
       // 立即评估全部规则（尊重冷却窗口）
       if (p === '/alerts/run' && method === 'POST') {
         const r = await alertEngine.runOnce({});
-        // F15：忙碌时不能回 200 + 空结果——界面会显示"评估完成：0 条规则"，
+        // 告警忙碌 409：忙碌时不能回 200 + 空结果——界面会显示"评估完成：0 条规则"，
         // 用户以为规则没命中，实际是根本没评估。回 409 且不写 alert-run 审计。
         if (r.busy) return busyJson(res, r);
         store.audit({ action: 'alert-run', ip: clientIp(req), user: auth.user.username });
@@ -197,7 +197,7 @@ async function handle(ctx) {
         // 强制评估一次并投递，用于验证 Webhook 是否可达（忽略冷却）
         if (m[2] === '/test' && method === 'POST') {
           const r = await alertEngine.runOnce({ ruleId: id, force: true });
-          // F15：与 /alerts/run 同一处理——忙碌不能伪装成"测试完成"
+          // 告警忙碌 409：与 /alerts/run 同一处理——忙碌不能伪装成"测试完成"
           if (r.busy) return busyJson(res, r);
           store.audit({
             action: 'alert-test', ip: clientIp(req), user: auth.user.username, name: rule.name,
