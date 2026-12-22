@@ -489,7 +489,7 @@ try {
     else if (!/还没有对象/.test(bulkDone.text)) errors.push(`批量删除后不是空态（${bulkDone.text}）`);
     else console.log('R2 批量删除: 正常');
 
-    // 有数据时的渲染断言：这 20 条路由此前只在「无凭据空态」下被验证过，
+    // 有数据时的渲染断言：这 21 条路由此前只在「无凭据空态」下被验证过，
     // 而空态和有数据态走的是不同代码路径（列表遍历、字段格式化、图表取值）。
     // 模板里访问 undefined 字段、数字格式化失败这类错，既不会缩短 innerHTML，
     // 也不会抛异常，只看长度和"没报错"是抓不到的。期望值全部取自 scripts/cf-stub.mjs
@@ -509,6 +509,7 @@ try {
       ['#/cache', [/清除全部缓存/, /Purge Everything/]],
       ['#/cache-rules', [/静态资源长缓存/, /Edge TTL/]],
       ['#/page-rules', [/优先级/, /转发目标 URL/]],
+      ['#/rules', [/旧域名跳转/, /https:\/\/example\.com\/legacy/, /博客路径重写/]],
       ['#/tls', [/当前：full/, /始终使用 HTTPS/]],
       ['#/firewall', [/拦截测试 IP/, /命中即停止/]],
       ['#/console', [/通用 API 控制台/]],
@@ -1001,7 +1002,7 @@ try {
 
   // 逐个路由渲染：无凭据时应显示空态/错误态，但不得抛异常
   const routes = ['#/dashboard', '#/overview', '#/accounts', '#/zones', '#/analytics', '#/email', '#/workers',
-    '#/kv', '#/r2', '#/d1', '#/pages', '#/cache', '#/cache-rules', '#/page-rules', '#/tls', '#/firewall',
+    '#/kv', '#/r2', '#/d1', '#/pages', '#/cache', '#/cache-rules', '#/page-rules', '#/rules', '#/tls', '#/firewall',
     '#/console', '#/audit', '#/alerts', '#/settings'];
   const broken = [];
   for (const r of routes) {
@@ -2248,6 +2249,172 @@ try {
       } else console.log('速率限制规则管理: 正常');
     }
 
+    // ===== 重定向 / URL 重写规则（#/rules）：编辑回填 / 校验 / 新增 / 停用 / 删除 / 重写编辑 =====
+    await evaluate(`location.hash = '#/rules'`);
+    await sleep(1800);
+    const ruFlow = await evaluate(`(async () => {
+      const waitFor = async (fn, ms = 6000) => {
+        for (let i = 0; i < ms / 150; i++) {
+          const v = fn();
+          if (v) return v;
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        return null;
+      };
+      const t = localStorage.getItem('cf_token');
+      const zid = 'c'.repeat(32);
+      const acc = (await (await fetch('/api/accounts', { headers: { Authorization: 'Bearer ' + t } })).json()).accounts[0];
+      const apiBase = '/api/cf/' + acc.id + '/zones/' + zid;
+      const readAt = async (phase) => {
+        const j = await (await fetch(apiBase + '/rulesets/phases/' + phase + '/entrypoint',
+          { headers: { Authorization: 'Bearer ' + t } })).json();
+        return (j.result && j.result.rules) || [];
+      };
+
+      const rdEditBtn = await waitFor(() => document.querySelector('[data-rd-edit="rd1"]'));
+      if (!rdEditBtn) return { err: 'no-rd-rule' };
+      const rdRows0 = document.querySelectorAll('[data-rd-edit]').length;
+      rdEditBtn.click();
+      await new Promise((r) => setTimeout(r, 200));
+      const rdPrefill = {
+        desc: document.getElementById('rd-desc').value,
+        expr: document.getElementById('rd-expr').value,
+        status: document.getElementById('rd-status').value,
+        target: document.getElementById('rd-target').value,
+        preserve: document.getElementById('rd-preserve').checked,
+        saving: document.getElementById('rd-add').textContent,
+        hint: document.getElementById('rd-edit-hint').style.display !== 'none',
+      };
+      document.getElementById('rd-desc').value = 'UI 改过的重定向';
+      document.getElementById('rd-status').value = '302';
+      document.getElementById('rd-target').value = 'https://example.com/ui-redirect';
+      document.getElementById('rd-preserve').checked = false;
+      document.getElementById('rd-add').click();
+      const rdSaved = await waitFor(() => {
+        const b = document.querySelector('[data-rd-edit="rd1"]');
+        const row = b && b.closest('tr');
+        return row && row.textContent.includes('UI 改过的重定向') && !document.getElementById('rd-add').disabled ? row : null;
+      });
+      if (!rdSaved) return { err: 'rd-edit-not-reflected', rdPrefill };
+      const rdAfterEdit = await readAt('http_request_dynamic_redirect');
+      const rd1 = rdAfterEdit.find((r) => r.id === 'rd1');
+
+      // 前端校验：非 http(s) 目标被拦住（不发请求、不出新行）
+      document.getElementById('rd-desc').value = '非法目标';
+      document.getElementById('rd-expr').value = 'true';
+      document.getElementById('rd-status').value = '301';
+      document.getElementById('rd-target').value = 'ftp://example.com/x';
+      document.getElementById('rd-add').click();
+      await new Promise((r) => setTimeout(r, 400));
+      const rdBadBlocked = document.querySelectorAll('[data-rd-edit]').length === rdRows0;
+      document.getElementById('rd-target').value = 'https://example.com/ui-new';
+      document.getElementById('rd-desc').value = 'UI 新增重定向';
+      document.getElementById('rd-expr').value = '(http.request.uri.path eq "/ui-old")';
+      document.getElementById('rd-status').value = '307';
+      document.getElementById('rd-preserve').checked = true;
+      document.getElementById('rd-add').click();
+      const rdAddedRow = await waitFor(() => {
+        const rows = [...document.querySelectorAll('[data-rd-edit]')];
+        return rows.length === rdRows0 + 1 && !document.getElementById('rd-add').disabled ? rows : null;
+      });
+      if (!rdAddedRow) return { err: 'rd-add-not-reflected', rdPrefill, rdBadBlocked };
+      const rdAfterAdd = await readAt('http_request_dynamic_redirect');
+      const rdNew = rdAfterAdd.find((r) => r.description === 'UI 新增重定向');
+      if (!rdNew) return { err: 'rd-new-missing', rdAfterAdd };
+      const rdTgl = document.querySelector('[data-rd-toggle="' + rdNew.id + '"]');
+      if (!rdTgl) return { err: 'rd-no-toggle' };
+      rdTgl.click();
+      const rdOffBtn = await waitFor(() => {
+        const b = document.querySelector('[data-rd-toggle="' + rdNew.id + '"]');
+        return b && b.dataset.on === 'false' ? b : null;
+      });
+      const rdAfterToggle = await readAt('http_request_dynamic_redirect');
+      const rdNewOff = rdAfterToggle.find((r) => r.id === rdNew.id);
+      const rdDel = document.querySelector('[data-rd-del="' + rdNew.id + '"]');
+      if (!rdDel) return { err: 'rd-no-del' };
+      rdDel.click();
+      const rdOk = await waitFor(() => document.querySelector('[data-modal-ok]'));
+      if (!rdOk) return { err: 'rd-no-confirm' };
+      rdOk.click();
+      const rdBack = await waitFor(() => {
+        const rows = [...document.querySelectorAll('[data-rd-edit]')];
+        return rows.length === rdRows0 && !document.querySelector('[data-modal-ok]') ? rows : null;
+      });
+      const rdFinal = await readAt('http_request_dynamic_redirect');
+
+      // URL 重写：编辑 tf1 → 保存 → 接口读回
+      const tfEditBtn = await waitFor(() => document.querySelector('[data-tf-edit="tf1"]'));
+      if (!tfEditBtn) return { err: 'no-tf-rule' };
+      tfEditBtn.click();
+      await new Promise((r) => setTimeout(r, 200));
+      const tfPrefill = {
+        desc: document.getElementById('tf-desc').value,
+        expr: document.getElementById('tf-expr').value,
+        path: document.getElementById('tf-path').value,
+        saving: document.getElementById('tf-add').textContent,
+      };
+      document.getElementById('tf-desc').value = 'UI 改过的重写';
+      document.getElementById('tf-path').value = '/ui-press/';
+      document.getElementById('tf-add').click();
+      const tfSaved = await waitFor(() => {
+        const b = document.querySelector('[data-tf-edit="tf1"]');
+        const row = b && b.closest('tr');
+        return row && row.textContent.includes('UI 改过的重写') && !document.getElementById('tf-add').disabled ? row : null;
+      });
+      if (!tfSaved) return { err: 'tf-edit-not-reflected', tfPrefill };
+      const tfAfter = await readAt('http_request_transform');
+      const tf1 = tfAfter.find((r) => r.id === 'tf1');
+      return {
+        rdPrefill, rdBadBlocked,
+        rd1: rd1 && {
+          desc: rd1.description,
+          status: rd1.action_parameters && rd1.action_parameters.from_value && rd1.action_parameters.from_value.status_code,
+          target: rd1.action_parameters && rd1.action_parameters.from_value
+            && rd1.action_parameters.from_value.target_url && rd1.action_parameters.from_value.target_url.value,
+          preserve: rd1.action_parameters && rd1.action_parameters.from_value
+            && rd1.action_parameters.from_value.preserve_query_string,
+        },
+        rdNew: {
+          status: rdNew.action_parameters && rdNew.action_parameters.from_value
+            && rdNew.action_parameters.from_value.status_code,
+          preserve: rdNew.action_parameters && rdNew.action_parameters.from_value
+            && rdNew.action_parameters.from_value.preserve_query_string,
+        },
+        rdToggledOff: !!(rdNewOff && rdNewOff.enabled === false
+          && rdNewOff.action_parameters && rdNewOff.action_parameters.from_value
+          && rdNewOff.action_parameters.from_value.status_code === 307),
+        rdBack: !!rdBack,
+        rdLeft: rdFinal.map((r) => r.id),
+        tfPrefill,
+        tf1: tf1 && { desc: tf1.description, path: tf1.action_parameters && tf1.action_parameters.uri
+          && tf1.action_parameters.uri.path && tf1.action_parameters.uri.path.value },
+        tfRows: document.querySelectorAll('[data-tf-edit]').length,
+      };
+    })()`);
+    console.log('重定向 / URL 重写规则管理:', JSON.stringify(ruFlow));
+    if (ruFlow.err) errors.push(`重定向 / 重写规则流程中断（${ruFlow.err}）`);
+    else if (ruFlow.rdPrefill.desc !== '旧域名跳转' || ruFlow.rdPrefill.status !== '301'
+      || ruFlow.rdPrefill.target !== 'https://example.com/legacy' || !ruFlow.rdPrefill.preserve
+      || ruFlow.rdPrefill.saving !== '保存修改' || !ruFlow.rdPrefill.hint) {
+      errors.push(`重定向规则编辑没有正确回填（${JSON.stringify(ruFlow.rdPrefill)}）`);
+    } else if (!ruFlow.rdBadBlocked) errors.push('非法重定向目标（ftp://）没有被前端拦住');
+    else if (!ruFlow.rd1 || ruFlow.rd1.desc !== 'UI 改过的重定向' || ruFlow.rd1.status !== 302
+      || ruFlow.rd1.target !== 'https://example.com/ui-redirect' || ruFlow.rd1.preserve !== false) {
+      errors.push(`重定向规则原地更新读回不对（${JSON.stringify(ruFlow.rd1)}）`);
+    } else if (!ruFlow.rdNew || ruFlow.rdNew.status !== 307 || ruFlow.rdNew.preserve !== true) {
+      errors.push(`新增重定向规则读回不对（${JSON.stringify(ruFlow.rdNew)}）`);
+    } else if (!ruFlow.rdToggledOff) errors.push('停用重定向规则后接口读回 enabled=false 不对');
+    else if (!ruFlow.rdBack || ruFlow.rdLeft.length !== 1 || ruFlow.rdLeft[0] !== 'rd1') {
+      errors.push(`删除新增重定向规则后列表不对（${JSON.stringify(ruFlow.rdLeft)}）`);
+    } else if (ruFlow.tfPrefill.desc !== '博客路径重写'
+      || ruFlow.tfPrefill.expr !== '(starts_with(http.request.uri.path, "/blog/"))'
+      || ruFlow.tfPrefill.path !== '/marketing/' || ruFlow.tfPrefill.saving !== '保存修改') {
+      errors.push(`URL 重写规则编辑没有正确回填（${JSON.stringify(ruFlow.tfPrefill)}）`);
+    } else if (!ruFlow.tf1 || ruFlow.tf1.desc !== 'UI 改过的重写' || ruFlow.tf1.path !== '/ui-press/') {
+      errors.push(`URL 重写规则原地更新读回不对（${JSON.stringify(ruFlow.tf1)}）`);
+    } else if (ruFlow.tfRows !== 1) errors.push(`URL 重写规则编辑后条数变了（${ruFlow.tfRows}）`);
+    else console.log('重定向 / URL 重写规则管理: 正常');
+
     // ===== Email 路由：规则就地编辑 + 停用/启用 =====
     await evaluate(`location.hash = '#/email'`);
     await sleep(1800);
@@ -2733,6 +2900,37 @@ try {
     else if (!fwEd.rlEdit || !fwEd.rlEdit.dis) errors.push('editor 未被授权修改规则，限流「编辑」按钮却可点');
     else if (!fwEd.rlToggle || !fwEd.rlToggle.dis) errors.push('editor 未被授权修改规则，限流启停按钮却可点');
     else if (!fwEd.fwAdd || !fwEd.fwAdd.dis) errors.push('editor 未被授权修改规则，防火墙「添加规则」却可点');
+
+    // 重定向 / URL 重写页：Rulesets 写端点不属于任何可写区域（管理员专属），静态与动态按钮都要置灰
+    await evaluate(`location.hash = '#/rules'`);
+    let ruEd = null;
+    for (let i = 0; i < 32; i++) {
+      await sleep(250);
+      ruEd = await evaluate(`(() => {
+        const pick = (el) => el ? { dis: !!el.disabled, locked: el.classList.contains('is-locked'), title: el.title || '' } : null;
+        const add = document.getElementById('rd-add');
+        if (!add) return null;
+        return {
+          rdAdd: pick(add),
+          rdEdit: pick(document.querySelector('[data-rd-edit]')),
+          rdToggle: pick(document.querySelector('[data-rd-toggle]')),
+          tfAdd: pick(document.getElementById('tf-add')),
+          tfEdit: pick(document.querySelector('[data-tf-edit]')),
+          tfToggle: pick(document.querySelector('[data-tf-toggle]')),
+        };
+      })()`);
+      if (ruEd) break;
+    }
+    console.log('editor · 重定向 / 重写页:', JSON.stringify(ruEd));
+    if (!ruEd) errors.push('editor 的重定向 / 重写页没有渲染（前置失败，置灰断言不可信）');
+    else {
+      const lockedKeys = ['rdAdd', 'rdEdit', 'rdToggle', 'tfAdd', 'tfEdit', 'tfToggle'];
+      const notLocked = lockedKeys.filter((k) => !ruEd[k] || !ruEd[k].dis || !ruEd[k].locked);
+      if (notLocked.length) errors.push(`editor 未被授权修改规则，重定向 / 重写页仍可点：${notLocked.join(',')}`);
+      else if (lockedKeys.some((k) => !/管理员/.test(ruEd[k].title))) {
+        errors.push('重定向 / 重写页置灰按钮的 title 没有说明只有管理员可用');
+      }
+    }
 
     // 自助操作不能被误伤：改自己的密码必须可点
     await evaluate(`location.hash = '#/settings'`);

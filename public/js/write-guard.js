@@ -161,6 +161,17 @@ export const WRITE_RULES = [
   ['[data-rl-edit]', null],
   ['[data-rl-toggle]', null],
   ['[data-rl-del]', null],
+  // 重定向 / URL 重写规则（Rulesets 写端点未登记写区域，管理员专属）
+  ['#rd-add', null],
+  ['#rd-cancel', null],
+  ['[data-rd-edit]', null],
+  ['[data-rd-toggle]', null],
+  ['[data-rd-del]', null],
+  ['#tf-add', null],
+  ['#tf-cancel', null],
+  ['[data-tf-edit]', null],
+  ['[data-tf-toggle]', null],
+  ['[data-tf-del]', null],
 
   // ---- 设置页：全局资源（对非管理员本来就不渲染，登记上作为兜底）----
   ['#bk-export', null],

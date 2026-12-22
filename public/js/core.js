@@ -97,6 +97,7 @@ const NAV_GROUPS = [
       ['#/cache', '✦', '缓存'],
       ['#/cache-rules', '❖', '缓存规则'],
       ['#/page-rules', '⟐', '页面规则'],
+      ['#/rules', '⇄', '重定向 / 重写'],
       ['#/tls', '◍', 'SSL / 设置'],
       ['#/firewall', '⛨', '防火墙'],
       ['#/email', '✉', 'Email 路由'],

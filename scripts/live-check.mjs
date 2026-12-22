@@ -180,6 +180,43 @@ async function checkReadOnly(ctx) {
       `${list ? list.length : '?'} 条${r0 ? `，含 ratelimit（period=${lim && lim.period}）` : '（空规则集）'}`);
   }
 
+  // Redirect / URL Rewrite：面板按 phase 读 entrypoint 规则集（404 视为尚未创建）
+  for (const [phase, label] of [
+    ['http_request_dynamic_redirect', '动态重定向'],
+    ['http_request_transform', 'URL 重写'],
+  ]) {
+    const r = await api(`/zones/${zone.id}/rulesets/phases/${phase}/entrypoint`);
+    if (r.status === 403) {
+      record(`${label}规则入口可读（${phase}）`, 'skip', '403（令牌无该权限）');
+    } else if (r.status === 404) {
+      record(`${label}规则入口可读（${phase}）`, 'skip', '404：尚未创建规则集');
+    } else if (r.status !== 200) {
+      record(`${label}规则入口可读（${phase}）`, 'fail', String(r.status));
+    } else {
+      const rr = (r.body && r.body.result) || {};
+      const list = Array.isArray(rr.rules) ? rr.rules : null;
+      const r0 = list && list[0];
+      const ap = r0 && r0.action_parameters;
+      let shapeOk = !!rr.id && Array.isArray(list);
+      let detail = `${list ? list.length : '?'} 条`;
+      if (r0) {
+        if (phase === 'http_request_dynamic_redirect') {
+          const fv = (ap && ap.from_value) || {};
+          const tu = fv.target_url || {};
+          shapeOk = shapeOk && r0.action === 'redirect' && typeof fv.status_code === 'number'
+            && typeof tu.value === 'string' && typeof fv.preserve_query_string === 'boolean';
+          detail += `，status_code=${fv.status_code}，target=${typeof tu.value}`;
+        } else {
+          const uri = (ap && ap.uri) || {};
+          const pth = uri.path || {};
+          shapeOk = shapeOk && r0.action === 'rewrite' && typeof pth.value === 'string';
+          detail += `，action=${r0.action}，path=${typeof pth.value}`;
+        }
+      }
+      record(`${label}规则形状（${phase}）`, shapeOk ? 'ok' : 'fail', detail);
+    }
+  }
+
   if (ctx.accountId) {
     const kv = await api(`/accounts/${ctx.accountId}/storage/kv/namespaces?per_page=5`);
     record('KV 命名空间可读', kv.status === 200 ? 'ok' : 'fail', String(kv.status));

@@ -510,6 +510,128 @@ export async function run() {
     check('删除速率限制规则后列表只剩原有 rl1',
       rlDel.status === 200 && rlAfterDel.length === 1 && rlAfterDel[0].id === 'rl1',
       JSON.stringify(rlAfterDel.map((r) => r.id)));
+
+    // ---- Redirect / URL Rewrite（http_request_dynamic_redirect / http_request_transform）----
+    const rdUrl = `${cfBase}/rulesets/phases/http_request_dynamic_redirect/entrypoint`;
+    const tfUrl = `${cfBase}/rulesets/phases/http_request_transform/entrypoint`;
+    const rulesAt = async (u) => {
+      const j = await (await fetch(u, { headers: H })).json();
+      return (j.result && j.result.rules) || [];
+    };
+    const rd0 = await rulesAt(rdUrl);
+    const rdR0 = rd0[0] || {};
+    const rdFv0 = (rdR0.action_parameters && rdR0.action_parameters.from_value) || {};
+    check('读取动态重定向规则集（redirect + from_value 状态码/目标/保留查询串）',
+      rd0.length === 1 && rdR0.id === 'rd1' && rdR0.action === 'redirect'
+        && rdFv0.status_code === 301 && rdFv0.target_url && rdFv0.target_url.value === 'https://example.com/legacy'
+        && rdFv0.preserve_query_string === true,
+      JSON.stringify(rd0).slice(0, 220));
+
+    const rdPayload = {
+      action: 'redirect',
+      expression: '(http.host eq "legacy.example.com")',
+      description: '改过的重定向',
+      enabled: true,
+      action_parameters: {
+        from_value: { status_code: 302, target_url: { value: 'https://example.com/new-home' }, preserve_query_string: false },
+      },
+    };
+    const rdPatch = await fetch(`${cfBase}/rulesets/rs-rd/rules/rd1`, {
+      method: 'PATCH', headers: H, body: JSON.stringify(rdPayload),
+    });
+    const rdAfterPatch = await rulesAt(rdUrl);
+    const rd1p = rdAfterPatch[0] || {};
+    const fv1 = (rd1p.action_parameters && rd1p.action_parameters.from_value) || {};
+    check('重定向规则原地更新：id 不变且 from_value 整体替换生效',
+      rdPatch.status === 200 && rdAfterPatch.length === 1 && rd1p.id === 'rd1'
+        && rd1p.description === '改过的重定向' && rd1p.expression === rdPayload.expression
+        && fv1.status_code === 302 && fv1.target_url && fv1.target_url.value === 'https://example.com/new-home'
+        && fv1.preserve_query_string === false,
+      JSON.stringify(rdAfterPatch).slice(0, 260));
+
+    const rdNew = await fetch(`${cfBase}/rulesets/rs-rd/rules`, {
+      method: 'POST', headers: H, body: JSON.stringify({
+        action: 'redirect', expression: '(http.request.uri.path eq "/old")', description: '新增重定向', enabled: true,
+        action_parameters: { from_value: { status_code: 307, target_url: { value: 'https://example.com/moved' }, preserve_query_string: true } },
+      }),
+    });
+    const rdAfterAdd = await rulesAt(rdUrl);
+    const rdAdd2 = rdAfterAdd.find((r) => r.description === '新增重定向');
+    check('新增重定向规则追加到末尾且保留状态码/目标/查询串',
+      rdNew.status === 200 && rdAfterAdd.length === 2 && rdAfterAdd[0].id === 'rd1' && !!rdAdd2
+        && rdAdd2.action_parameters.from_value.status_code === 307
+        && rdAdd2.action_parameters.from_value.target_url.value === 'https://example.com/moved'
+        && rdAdd2.action_parameters.from_value.preserve_query_string === true,
+      JSON.stringify(rdAfterAdd).slice(0, 260));
+
+    const rdToggleId = rdAdd2 ? rdAdd2.id : 'missing';
+    const rdOff = await fetch(`${cfBase}/rulesets/rs-rd/rules/${encodeURIComponent(rdToggleId)}`, {
+      method: 'PATCH', headers: H,
+      body: JSON.stringify({
+        action: 'redirect', expression: rdAdd2 && rdAdd2.expression, description: rdAdd2 && rdAdd2.description,
+        enabled: false, action_parameters: rdAdd2 && rdAdd2.action_parameters,
+      }),
+    });
+    const rdAfterOff = (await rulesAt(rdUrl)).find((r) => r.id === rdToggleId);
+    check('停用重定向规则后 enabled=false 读回且 action_parameters 保留',
+      rdOff.status === 200 && !!rdAfterOff && rdAfterOff.enabled === false
+        && rdAfterOff.action_parameters.from_value.status_code === 307,
+      JSON.stringify(rdAfterOff).slice(0, 220));
+
+    const rdDel = await fetch(`${cfBase}/rulesets/rs-rd/rules/${encodeURIComponent(rdToggleId)}`, {
+      method: 'DELETE', headers: H,
+    });
+    const rdAfterDel = await rulesAt(rdUrl);
+    check('删除重定向规则后只剩原有 rd1',
+      rdDel.status === 200 && rdAfterDel.length === 1 && rdAfterDel[0].id === 'rd1',
+      JSON.stringify(rdAfterDel.map((r) => r.id)));
+
+    const tf0 = await rulesAt(tfUrl);
+    const tfR0 = tf0[0] || {};
+    const tfUri0 = (tfR0.action_parameters && tfR0.action_parameters.uri) || {};
+    check('读取 URL 重写规则集（rewrite + uri.path.value）',
+      tf0.length === 1 && tfR0.id === 'tf1' && tfR0.action === 'rewrite'
+        && tfUri0.path && tfUri0.path.value === '/marketing/',
+      JSON.stringify(tf0).slice(0, 220));
+
+    const tfPatch = await fetch(`${cfBase}/rulesets/rs-tf/rules/tf1`, {
+      method: 'PATCH', headers: H, body: JSON.stringify({
+        action: 'rewrite', expression: '(starts_with(http.request.uri.path, "/news/"))', description: '改过的重写', enabled: true,
+        action_parameters: { uri: { path: { value: '/press/' } } },
+      }),
+    });
+    const tfAfterPatch = await rulesAt(tfUrl);
+    const tf1p = tfAfterPatch[0] || {};
+    check('URL 重写规则原地更新：id 不变且 uri.path.value 更新',
+      tfPatch.status === 200 && tfAfterPatch.length === 1 && tf1p.id === 'tf1' && tf1p.description === '改过的重写'
+        && tf1p.action_parameters.uri.path.value === '/press/',
+      JSON.stringify(tfAfterPatch).slice(0, 220));
+
+    // 尚无规则集的 zone：面板走 POST /zones/:zid/rulesets 创建入口规则集并带首条规则
+    const rdCreate = await fetch(`${cfBase}/rulesets`, {
+      method: 'POST', headers: H, body: JSON.stringify({
+        name: 'Dynamic redirect rules', kind: 'zone', phase: 'http_request_dynamic_redirect',
+        rules: [{
+          action: 'redirect', expression: 'true', description: '新建规则集首条', enabled: true,
+          action_parameters: { from_value: { status_code: 308, target_url: { value: 'https://example.com/all' }, preserve_query_string: false } },
+        }],
+      }),
+    });
+    const rdAfterCreate = await rulesAt(rdUrl);
+    check('POST /rulesets 为 phase 创建入口规则集并带首条规则',
+      rdCreate.status === 200 && rdAfterCreate.length === 1 && rdAfterCreate[0].description === '新建规则集首条'
+        && rdAfterCreate[0].action_parameters.from_value.status_code === 308,
+      JSON.stringify(rdAfterCreate).slice(0, 220));
+
+    const auRd = await (await fetch(`${base}/api/audit?q=rs-rd&limit=40`, { headers: H })).json();
+    const auTf = await (await fetch(`${base}/api/audit?q=rs-tf&limit=40`, { headers: H })).json();
+    check('重定向 / 重写规则写操作写进审计',
+      (auRd.entries || []).some((e) => /^PATCH .*\/rulesets\/rs-rd\/rules\/rd1$/.test(`${e.method} ${e.path}`))
+        && (auTf.entries || []).some((e) => /^PATCH .*\/rulesets\/rs-tf\/rules\/tf1$/.test(`${e.method} ${e.path}`)),
+      JSON.stringify({
+        rd: (auRd.entries || []).map((e) => `${e.method} ${e.path}`).slice(0, 3),
+        tf: (auTf.entries || []).map((e) => `${e.method} ${e.path}`).slice(0, 3),
+      }));
   }
 
 }

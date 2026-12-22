@@ -150,7 +150,40 @@ const RULESETS = new Map([
       mitigation_timeout: 60,
     },
   }]],
+  ['rs-rd', [{
+    id: 'rd1',
+    action: 'redirect',
+    action_parameters: {
+      from_value: {
+        status_code: 301,
+        target_url: { value: 'https://example.com/legacy' },
+        preserve_query_string: true,
+      },
+    },
+    expression: '(http.host eq "old.example.com")',
+    description: '旧域名跳转',
+    enabled: true,
+  }]],
+  ['rs-tf', [{
+    id: 'tf1',
+    action: 'rewrite',
+    action_parameters: { uri: { path: { value: '/marketing/' } } },
+    expression: '(starts_with(http.request.uri.path, "/blog/"))',
+    description: '博客路径重写',
+    enabled: true,
+  }]],
 ]);
+// phase → 规则集 id / 规则 id 前缀（POST /rulesets 建入口规则集时用）
+const RU_PHASE = {
+  http_request_cache_settings: 'rs-cache',
+  http_request_firewall_custom: 'rs-fw',
+  http_ratelimit: 'rs-rl',
+  http_request_dynamic_redirect: 'rs-rd',
+  http_request_transform: 'rs-tf',
+};
+const rulePrefix = (rsid) => (
+  rsid === 'rs-rl' ? 'rl' : rsid === 'rs-fw' ? 'fw' : rsid === 'rs-rd' ? 'rd' : rsid === 'rs-tf' ? 'tf' : 'cr'
+);
 const rulesOf = (rsId) => {
   if (!RULESETS.has(rsId)) RULESETS.set(rsId, []);
   return RULESETS.get(rsId);
@@ -1059,6 +1092,35 @@ const server = http.createServer((req, res) => {
   if (/\/zones\/[a-f0-9]{32}\/rulesets\/phases\/http_ratelimit\/entrypoint$/.test(url.pathname)) {
     return send(200, { success: true, result: { id: 'rs-rl', rules: rulesOf('rs-rl') } });
   }
+  if (/\/zones\/[a-f0-9]{32}\/rulesets\/phases\/http_request_dynamic_redirect\/entrypoint$/.test(url.pathname)) {
+    return send(200, { success: true, result: { id: 'rs-rd', phase: 'http_request_dynamic_redirect', rules: rulesOf('rs-rd') } });
+  }
+  if (/\/zones\/[a-f0-9]{32}\/rulesets\/phases\/http_request_transform\/entrypoint$/.test(url.pathname)) {
+    return send(200, { success: true, result: { id: 'rs-tf', phase: 'http_request_transform', rules: rulesOf('rs-tf') } });
+  }
+  {
+    const m = /^\/client\/v4\/zones\/[a-f0-9]{32}\/rulesets$/.exec(url.pathname);
+    if (m && req.method === 'POST') {
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        let body = {};
+        try { body = JSON.parse(raw || '{}'); } catch { /* 下面按空处理 */ }
+        const rsid = RU_PHASE[body.phase];
+        if (!rsid) return send(200, { success: true, result: { id: 'rs-new', ...body } });
+        const prefix = rulePrefix(rsid);
+        const list = (Array.isArray(body.rules) ? body.rules : []).map((r, i) => ({
+          ...r, id: r.id || `${prefix}${i + 1}`, enabled: r.enabled !== false,
+        }));
+        RULESETS.set(rsid, list);
+        return send(200, {
+          success: true,
+          result: { id: rsid, name: body.name || '', kind: body.kind || 'zone', phase: body.phase, rules: list },
+        });
+      });
+      return;
+    }
+  }
   {
     const rm = /^\/client\/v4\/zones\/([a-f0-9]{32})\/rulesets\/[^/]+\/rules(?:\/([^/]+))?$/.exec(url.pathname);
     if (rm) {
@@ -1084,7 +1146,7 @@ const server = http.createServer((req, res) => {
           return send(200, { success: true, result: null });
         }
         if (!ruleId && req.method === 'POST') {
-          const prefix = rsid === 'rs-rl' ? 'rl' : rsid === 'rs-fw' ? 'fw' : 'cr';
+          const prefix = rulePrefix(rsid);
           const rule = { id: `${prefix}${list.length + 1}`, ...body, enabled: body.enabled !== false };
           list.push(rule);
           return send(200, { success: true, result: rule });
