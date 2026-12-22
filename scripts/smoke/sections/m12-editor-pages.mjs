@@ -282,6 +282,18 @@ export async function run() {
       pgRbDenied.status === 403 && pgRbAllowed.status === 400,
       `${pgRbDenied.status}/${pgRbAllowed.status}`);
 
+    // Pages 项目设置（PATCH /pages/projects/:name）同属 pages 写区域
+    const pgSettings = () => fetch(`${base}/api/cf/${accId}/accounts/${cfAcc}/pages/projects/demo-site`, {
+      method: 'PATCH', headers: ed, body: JSON.stringify({ production_branch: 'main' }),
+    });
+    await setAreas(['dns']);
+    const pgSettingsDenied = await pgSettings();
+    await setAreas(['pages']);
+    const pgSettingsAllowed = await pgSettings();
+    check('Pages 项目设置未授予 pages 时 403、授予后 200',
+      pgSettingsDenied.status === 403 && pgSettingsAllowed.status === 200,
+      `${pgSettingsDenied.status}/${pgSettingsAllowed.status}`);
+
     // DNSSEC 归入 dns 写区域：查看状态、启用/禁用（读回真实状态，不是只回 200）
     const dnssecUrl = `${base}/api/cf/${accId}/zones/${Z1}/dnssec`;
     await setAreas(['dns']);
@@ -680,6 +692,92 @@ export async function run() {
         && paths2.some((p) => /^POST .*\/pages\/projects\/demo-site\/deployments\/dep-demo-2\/retry$/.test(p))
         && paths2.some((p) => /^DELETE .*\/pages\/projects\/demo-site\/deployments\/dep-demo-2$/.test(p)),
       JSON.stringify(paths2.slice(0, 10)));
+
+    // ===== N95：Pages 项目设置（构建配置 / 环境变量，secret 只写不回显）=====
+    const projUrl = `${projectsUrl}/demo-site`;
+    const proj0Res = await fetch(projUrl, { headers: H });
+    const proj0 = await proj0Res.json();
+    const envs0 = proj0.result?.deployment_configs || {};
+    check('Pages 项目详情返回 build_config 与 deployment_configs，且 secret 值脱敏',
+      proj0Res.status === 200
+        && proj0.result?.name === 'demo-site'
+        && proj0.result?.build_config?.build_command === 'npm run build'
+        && proj0.result?.build_config?.web_analytics_tag === null
+        && envs0.production?.env_vars?.SITE_NAME?.value === 'Demo Site'
+        && envs0.production?.env_vars?.API_TOKEN?.type === 'secret_text'
+        && envs0.production?.env_vars?.API_TOKEN?.value === 'secret_text'
+        && envs0.preview?.env_vars?.SITE_NAME?.value === 'Demo Site Preview'
+        && !JSON.stringify(proj0).includes('real-secret-value-123'),
+      JSON.stringify(envs0.production?.env_vars || {}).slice(0, 180));
+
+    const projBadKey = await fetch(projUrl, {
+      method: 'PATCH', headers: H,
+      body: JSON.stringify({ deployment_configs: { production: { env_vars: { 'BAD-KEY': { type: 'plain_text', value: 'x' } } } } }),
+    });
+    const projBadBranch = await fetch(projUrl, {
+      method: 'PATCH', headers: H, body: JSON.stringify({ production_branch: '  ' }),
+    });
+    check('Pages 项目设置非法变量名 / 空生产分支被拒（400）',
+      projBadKey.status === 400 && projBadBranch.status === 400, `${projBadKey.status}/${projBadBranch.status}`);
+
+    const patch1 = await fetch(projUrl, {
+      method: 'PATCH', headers: H,
+      body: JSON.stringify({
+        production_branch: 'release',
+        build_config: {
+          build_command: 'pnpm build', destination_dir: 'public', root_dir: 'site',
+          build_caching: false, web_analytics_tag: null, web_analytics_token: null,
+        },
+        deployment_configs: {
+          production: { env_vars: {
+            SITE_NAME: { type: 'plain_text', value: 'Demo Site 2' },
+            FEATURE_FLAG: { type: 'plain_text', value: 'on' },
+            NEW_SECRET: { type: 'secret_text', value: 'brand-new-secret-999' },
+          } },
+          preview: { env_vars: { SITE_NAME: null } },
+        },
+      }),
+    });
+    const patch1Body = await patch1.json();
+    const proj1 = (await (await fetch(projUrl, { headers: H })).json()).result || {};
+    const env1 = proj1.deployment_configs || {};
+    check('Pages 项目设置保存生产分支 / 构建配置 / 变量增改删并读回（secret 脱敏且保留原 secret）',
+      patch1.status === 200
+        && patch1Body.result?.production_branch === 'release'
+        && proj1.production_branch === 'release'
+        && proj1.build_config?.build_command === 'pnpm build'
+        && proj1.build_config?.destination_dir === 'public'
+        && proj1.build_config?.root_dir === 'site'
+        && proj1.build_config?.build_caching === false
+        && 'web_analytics_tag' in (proj1.build_config || {})
+        && env1.production?.env_vars?.SITE_NAME?.value === 'Demo Site 2'
+        && env1.production?.env_vars?.FEATURE_FLAG?.value === 'on'
+        && env1.production?.env_vars?.NEW_SECRET?.type === 'secret_text'
+        && env1.production?.env_vars?.NEW_SECRET?.value === 'secret_text'
+        && env1.production?.env_vars?.API_TOKEN?.value === 'secret_text'
+        && !('SITE_NAME' in (env1.preview?.env_vars || {}))
+        && !JSON.stringify(patch1Body).includes('brand-new-secret-999')
+        && !JSON.stringify(proj1).includes('brand-new-secret-999')
+        && !JSON.stringify(proj1).includes('real-secret-value-123'),
+      `status=${patch1.status} branch=${proj1.production_branch} keys=${Object.keys(env1.production?.env_vars || {}).join(',')}`);
+
+    const patch2 = await fetch(projUrl, {
+      method: 'PATCH', headers: H,
+      body: JSON.stringify({ deployment_configs: { production: { env_vars: { FEATURE_FLAG: { type: 'plain_text', value: 'off' } } } } }),
+    });
+    const proj2 = (await (await fetch(projUrl, { headers: H })).json()).result || {};
+    check('Pages 项目设置逐键提交：只改一个明文变量，其它变量与 secret 保留',
+      patch2.status === 200
+        && proj2.deployment_configs?.production?.env_vars?.FEATURE_FLAG?.value === 'off'
+        && proj2.deployment_configs?.production?.env_vars?.SITE_NAME?.value === 'Demo Site 2'
+        && proj2.deployment_configs?.production?.env_vars?.API_TOKEN?.value === 'secret_text'
+        && proj2.deployment_configs?.production?.env_vars?.NEW_SECRET?.value === 'secret_text',
+      Object.keys(proj2.deployment_configs?.production?.env_vars || {}).join(','));
+
+    const au3 = await (await fetch(`${base}/api/audit?q=pages&limit=80`, { headers: H })).json();
+    check('Pages 项目设置 PATCH 写入审计',
+      (au3.entries || []).some((e) => e.method === 'PATCH' && /\/pages\/projects\/demo-site$/.test(e.path || '')),
+      JSON.stringify((au3.entries || []).slice(0, 4).map((e) => `${e.method} ${e.path}`)));
   }
 
 }

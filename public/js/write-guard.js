@@ -142,6 +142,9 @@ export const WRITE_RULES = [
   ['[data-pg-dep-rollback]', 'pages'],
   ['[data-pg-dep-retry]', 'pages'],
   ['[data-pg-dep-del]', 'pages'],
+  ['#pgs-save', 'pages'],
+  ['#pgs-add', 'pages'],
+  ['[data-pgs-del]', 'pages'],
 
   // ---- SSL / 设置 / 防火墙 / Email 路由 ----
   ['[data-set]', null],

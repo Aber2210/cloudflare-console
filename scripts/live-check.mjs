@@ -431,6 +431,17 @@ async function checkReadOnly(ctx) {
       const pageList = Array.isArray(pages.body && pages.body.result) ? pages.body.result : [];
       const pj = pageList[0];
       if (pages.status === 200 && pj) {
+        const pdetail = await api(`/accounts/${ctx.accountId}/pages/projects/${encodeURIComponent(pj.name)}`);
+        const pb = pdetail.body && pdetail.body.result;
+        const detailOk = pdetail.status === 200 && !!pb
+          && !!pb.build_config && typeof pb.build_config === 'object'
+          && !!pb.deployment_configs && typeof pb.deployment_configs === 'object'
+          && !!pb.deployment_configs.production && typeof pb.deployment_configs.production === 'object'
+          && (!pb.deployment_configs.production.env_vars
+            || typeof pb.deployment_configs.production.env_vars === 'object');
+        record('Pages 项目详情形状（build_config / deployment_configs）',
+          detailOk ? 'ok' : ([403, 404].includes(pdetail.status) ? 'skip' : 'fail'),
+          `${pdetail.status}${pb && pb.build_config ? ` build_command=${String(pb.build_config.build_command || '').slice(0, 24)}` : ''}`);
         const pdeps = await api(`/accounts/${ctx.accountId}/pages/projects/${encodeURIComponent(pj.name)}/deployments`);
         const dlist = Array.isArray(pdeps.body && pdeps.body.result) ? pdeps.body.result : null;
         const depShapeOk = pdeps.status === 200 && Array.isArray(dlist)
@@ -452,6 +463,7 @@ async function checkReadOnly(ctx) {
           record('Pages 部署构建日志形状（result.data[line/ts]）', 'skip', '没有可用部署');
         }
       } else {
+        record('Pages 项目详情形状（build_config / deployment_configs）', 'skip', '没有 Pages 项目');
         record('Pages 部署列表形状（id / environment / latest_stage.status）', 'skip', '没有 Pages 项目');
         record('Pages 部署构建日志形状（result.data[line/ts]）', 'skip', '没有 Pages 项目');
       }

@@ -134,6 +134,62 @@ const PAGES = new Map([['demo-site', {
   created_on: '2026-10-01T08:00:00Z',
   canonical_deployment: { id: 'dep-demo-3', environment: 'production', url: 'https://demo-site.pages.dev' },
 }]]);
+// Pages 项目设置（build_config + production/preview 环境变量）：
+// secret_text 的真实值单独存在内部 map，GET / 列表响应只返回脱敏占位 'secret_text'
+const PAGES_CONFIG = new Map([['demo-site', {
+  build_config: {
+    build_command: 'npm run build',
+    destination_dir: 'dist',
+    root_dir: '',
+    build_caching: true,
+    web_analytics_tag: null,
+    web_analytics_token: null,
+  },
+  deployment_configs: {
+    production: {
+      env_vars: {
+        SITE_NAME: { type: 'plain_text', value: 'Demo Site' },
+        API_TOKEN: { type: 'secret_text', value: 'real-secret-value-123' },
+      },
+    },
+    preview: {
+      env_vars: {
+        SITE_NAME: { type: 'plain_text', value: 'Demo Site Preview' },
+      },
+    },
+  },
+}]]);
+const emptyPagesConfig = () => ({
+  build_config: {},
+  deployment_configs: { production: { env_vars: {} }, preview: { env_vars: {} } },
+});
+const pagesConfigOf = (name) => {
+  if (!PAGES_CONFIG.has(name)) PAGES_CONFIG.set(name, emptyPagesConfig());
+  return PAGES_CONFIG.get(name);
+};
+const maskPagesEnvVars = (envVars) => {
+  const out = {};
+  for (const [k, v] of Object.entries(envVars || {})) {
+    const type = (v && v.type) || 'plain_text';
+    out[k] = type === 'secret_text'
+      ? { type: 'secret_text', value: 'secret_text' }
+      : { type: 'plain_text', value: String((v && v.value) ?? '') };
+  }
+  return out;
+};
+const pagesProjectView = (project) => {
+  const cfg = pagesConfigOf(project.name);
+  const envView = (envName) => ({
+    ...((cfg.deployment_configs && cfg.deployment_configs[envName]) || {}),
+    env_vars: maskPagesEnvVars(cfg.deployment_configs && cfg.deployment_configs[envName]
+      && cfg.deployment_configs[envName].env_vars),
+  });
+  return {
+    ...project,
+    build_config: { ...(cfg.build_config || {}) },
+    deployment_configs: { production: envView('production'), preview: envView('preview') },
+  };
+};
 // 缓存规则与页面规则：必须状态化，否则"编辑后读回还是旧值"验不出来。
 // （缓存规则在 rulesets 里，页面规则有显式 priority——用"删除再新建"来改会打乱顺序，这正是加编辑入口的原因）
 // 规则按 **ruleset id** 存：缓存规则与防火墙规则是两个规则集，
@@ -483,7 +539,7 @@ const server = http.createServer((req, res) => {
     [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/email/routing/addresses$`), ['GET', 'POST']],
     [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/email/routing/addresses/[^/]+$`), ['GET', 'DELETE']],
     [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/pages/projects$`), ['GET', 'POST']],
-    [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/pages/projects/[^/]+$`), ['PATCH', 'DELETE']],
+    [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/pages/projects/[^/]+$`), ['GET', 'PATCH', 'DELETE']],
     [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/pages/projects/[^/]+/domains$`), ['GET', 'POST']],
     [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/pages/projects/[^/]+/domains/[^/]+$`), ['GET', 'PATCH', 'DELETE']],
     [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/pages/projects/[^/]+/deployments$`), ['GET', 'POST']],
@@ -1014,6 +1070,7 @@ const server = http.createServer((req, res) => {
         };
         PAGES.set(name, project);
         PAGES_DEPS.set(name, []);
+        PAGES_CONFIG.set(name, emptyPagesConfig());
         return send(200, { success: true, result: project });
       });
       return;
@@ -1032,7 +1089,83 @@ const server = http.createServer((req, res) => {
       for (const d of PAGES_DEPS.get(name) || []) PAGES_LOGS.delete(d.id);
       PAGES_DEPS.delete(name);
       PAGES_DOMAINS.delete(name);
+      PAGES_CONFIG.delete(name);
       return send(200, { success: true, result: null });
+    }
+    if (!rest && req.method === 'GET') {
+      return send(200, { success: true, result: pagesProjectView(project) });
+    }
+    if (!rest && req.method === 'PATCH') {
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        let body = {};
+        try { body = JSON.parse(raw || '{}'); } catch {
+          return send(400, { success: false, errors: [{ code: 8000040, message: 'invalid JSON body' }] });
+        }
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          return send(400, { success: false, errors: [{ code: 8000040, message: 'invalid project settings' }] });
+        }
+        const bad = (msg) => send(400, { success: false, errors: [{ code: 8000041, message: msg }] });
+        if (body.production_branch !== undefined) {
+          if (typeof body.production_branch !== 'string' || !body.production_branch.trim()
+            || /\s/.test(body.production_branch)) {
+            return bad('invalid production_branch');
+          }
+        }
+        if (body.build_config !== undefined) {
+          const bc = body.build_config;
+          if (!bc || typeof bc !== 'object' || Array.isArray(bc)) return bad('invalid build_config');
+          for (const k of ['build_command', 'destination_dir', 'root_dir']) {
+            if (bc[k] !== undefined && typeof bc[k] !== 'string') return bad(`invalid build_config.${k}`);
+          }
+          if (bc.build_caching !== undefined && typeof bc.build_caching !== 'boolean') return bad('invalid build_config.build_caching');
+        }
+        const dc = body.deployment_configs;
+        if (dc !== undefined && (!dc || typeof dc !== 'object' || Array.isArray(dc))) return bad('invalid deployment_configs');
+        for (const envName of ['production', 'preview']) {
+          const envCfg = dc && dc[envName];
+          if (envCfg === undefined) continue;
+          if (!envCfg || typeof envCfg !== 'object' || Array.isArray(envCfg)) return bad(`invalid deployment_configs.${envName}`);
+          const ev = envCfg.env_vars;
+          if (ev === undefined) continue;
+          if (!ev || typeof ev !== 'object' || Array.isArray(ev)) return bad(`invalid deployment_configs.${envName}.env_vars`);
+          for (const [k, v] of Object.entries(ev)) {
+            if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(k)) return bad(`invalid env var name: ${k}`);
+            if (v === null) continue;
+            if (!v || typeof v !== 'object' || Array.isArray(v)) return bad(`invalid env var ${k}`);
+            if (v.type !== 'plain_text' && v.type !== 'secret_text') return bad(`invalid env var type: ${k}`);
+            if (typeof v.value !== 'string') return bad(`invalid env var value: ${k}`);
+            if (v.type === 'secret_text' && !v.value) return bad(`empty secret value: ${k}`);
+          }
+        }
+        // 校验全部通过后才应用（避免部分写入）
+        const cfg = pagesConfigOf(name);
+        if (body.production_branch !== undefined) project.production_branch = body.production_branch;
+        if (body.build_config !== undefined) {
+          cfg.build_config = { ...(cfg.build_config || {}), ...body.build_config };
+        }
+        if (dc) {
+          cfg.deployment_configs = cfg.deployment_configs || { production: { env_vars: {} }, preview: { env_vars: {} } };
+          for (const envName of ['production', 'preview']) {
+            const envCfg = dc[envName];
+            if (!envCfg) continue;
+            const cur = cfg.deployment_configs[envName] || { env_vars: {} };
+            const { env_vars: ev, ...restEnv } = envCfg;
+            cfg.deployment_configs[envName] = { ...cur, ...restEnv };
+            if (ev) {
+              const curVars = { ...(cur.env_vars || {}) };
+              for (const [k, v] of Object.entries(ev)) {
+                if (v === null) delete curVars[k];
+                else curVars[k] = { type: v.type, value: v.value };
+              }
+              cfg.deployment_configs[envName].env_vars = curVars;
+            }
+          }
+        }
+        return send(200, { success: true, result: pagesProjectView(project) });
+      });
+      return;
     }
     // ---- 自定义域名 ----
     if (segs[0] === 'domains') {

@@ -3159,6 +3159,103 @@ try {
     else if (pgDep.rowsFinal !== 3 || pgDep.stillThere) errors.push(`删除旧预览部署后列表应回到 3 条，实际 ${pgDep.rowsFinal}`);
     else console.log('Pages 部署生命周期: 正常');
 
+    // ===== Pages 项目设置：构建配置 / 生产分支 / 环境变量（secret 只写不回显）=====
+    const pgSet = await evaluate(`(async () => {
+      const waitFor = async (cond, ms = 8000) => {
+        const until = Date.now() + ms;
+        while (Date.now() < until) {
+          if (cond()) return true;
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        return !!cond();
+      };
+      const waitPanel = () => waitFor(() => !!document.getElementById('pgs-branch')
+        && document.querySelectorAll('#pgs-env-tables tbody tr').length >= 3, 6000);
+      const entry = document.querySelector('[data-pg-settings="demo-site"]');
+      if (!entry) return { err: 'no-settings-entry' };
+      entry.click();
+      await waitPanel();
+      const secretInput = () => document.querySelector('[data-pgs-val="production|API_TOKEN"]');
+      const init = {
+        branch: document.getElementById('pgs-branch').value,
+        cmd: document.getElementById('pgs-build-cmd').value,
+        dest: document.getElementById('pgs-dest').value,
+        rows: document.querySelectorAll('#pgs-env-tables tbody tr').length,
+        secretPlaceholder: (secretInput() || {}).placeholder || '',
+        secretValue: (secretInput() || {}).value || '',
+        leakReal: /real-secret-value-123/.test(document.body.textContent || ''),
+      };
+      if (!secretInput()) return { err: 'no-secret-row', init };
+      document.getElementById('pgs-build-cmd').value = 'pnpm run generate';
+      document.getElementById('pgs-dest').value = 'dist/web';
+      document.getElementById('pgs-branch').value = 'release';
+      document.querySelector('[data-pgs-val="production|SITE_NAME"]').value = 'Demo Site UI';
+      const typeSel = document.getElementById('pgs-new-type');
+      const addVar = async (env, key, type, value, sel) => {
+        document.getElementById('pgs-new-env').value = env;
+        document.getElementById('pgs-new-name').value = key;
+        typeSel.value = type;
+        typeSel.dispatchEvent(new Event('change'));
+        document.getElementById('pgs-new-value').value = value;
+        document.getElementById('pgs-add').click();
+        await waitFor(() => !!document.querySelector(sel), 4000);
+      };
+      await addVar('preview', 'FEATURE_FLAG', 'plain_text', 'beta', '[data-pgs-val="preview|FEATURE_FLAG"]');
+      await addVar('preview', 'DEPLOY_KEY', 'secret_text', 'ui-new-secret-777', '[data-pgs-val="preview|DEPLOY_KEY"]');
+      const delBtn = document.querySelector('[data-pgs-del="preview|SITE_NAME"]');
+      if (!delBtn) return { err: 'no-delete-btn', init };
+      delBtn.click();
+      await waitFor(() => !document.querySelector('[data-pgs-del="preview|SITE_NAME"]'), 4000);
+      document.getElementById('pgs-save').click();
+      await waitFor(() => !!document.querySelector('[data-modal-ok]'), 4000);
+      const ok = document.querySelector('[data-modal-ok]');
+      if (!ok) return { err: 'no-save-dialog', init };
+      const modalText = (ok.closest('div') ? document.body.textContent : '') || '';
+      const modalDelete = /将删除/.test(modalText) && /环境变量/.test(modalText);
+      ok.click();
+      await waitFor(() => !!document.getElementById('pg-create') && !document.getElementById('pgs-branch'), 8000);
+      // 重新打开设置读回
+      const entry2 = document.querySelector('[data-pg-settings="demo-site"]');
+      if (!entry2) return { err: 'no-reopen-entry', init, modalDelete };
+      entry2.click();
+      await waitPanel();
+      const after = {
+        branch: document.getElementById('pgs-branch').value,
+        cmd: document.getElementById('pgs-build-cmd').value,
+        dest: document.getElementById('pgs-dest').value,
+        siteName: (document.querySelector('[data-pgs-val="production|SITE_NAME"]') || {}).value || '',
+        hasPreviewFeature: !!document.querySelector('[data-pgs-val="preview|FEATURE_FLAG"]'),
+        previewFeatureValue: (document.querySelector('[data-pgs-val="preview|FEATURE_FLAG"]') || {}).value || '',
+        hasPreviewSite: !!document.querySelector('[data-pgs-val="preview|SITE_NAME"]'),
+        hasDeployKey: !!document.querySelector('[data-pgs-val="preview|DEPLOY_KEY"]'),
+        deployKeyValue: (document.querySelector('[data-pgs-val="preview|DEPLOY_KEY"]') || {}).value || '',
+        deployKeyPlaceholder: (document.querySelector('[data-pgs-val="preview|DEPLOY_KEY"]') || {}).placeholder || '',
+        apiTokenPlaceholder: (document.querySelector('[data-pgs-val="production|API_TOKEN"]') || {}).placeholder || '',
+        leakNew: /ui-new-secret-777/.test(document.body.textContent || ''),
+        leakReal: /real-secret-value-123/.test(document.body.textContent || ''),
+      };
+      return { init, after, modalDelete };
+    })()`);
+    console.log('Pages 项目设置:', JSON.stringify(pgSet));
+    if (pgSet.err) errors.push(`Pages 设置流程中断（${pgSet.err}）`);
+    else if (pgSet.init.branch !== 'main' || pgSet.init.cmd !== 'npm run build') {
+      errors.push(`Pages 设置初值未回填（${JSON.stringify(pgSet.init)}）`);
+    } else if (pgSet.init.rows !== 3) errors.push(`Pages 环境变量初始应有 3 行，实际 ${pgSet.init.rows}`);
+    else if (!/已配置/.test(pgSet.init.secretPlaceholder) || pgSet.init.secretValue !== '' || pgSet.init.leakReal) {
+      errors.push('Pages 设置的 secret 变量被回显或未显示「已配置」占位');
+    } else if (!pgSet.after) errors.push('Pages 设置保存后没有读回');
+    else if (pgSet.after.branch !== 'release' || pgSet.after.cmd !== 'pnpm run generate' || pgSet.after.dest !== 'dist/web') {
+      errors.push(`Pages 设置构建配置读回不符（${pgSet.after.branch}/${pgSet.after.cmd}/${pgSet.after.dest}）`);
+    } else if (pgSet.after.siteName !== 'Demo Site UI') errors.push(`Pages 明文变量读回不符（${pgSet.after.siteName}）`);
+    else if (!pgSet.after.hasPreviewFeature || pgSet.after.previewFeatureValue !== 'beta') errors.push('Pages 新增 preview 明文变量读回失败');
+    else if (!pgSet.after.hasDeployKey || pgSet.after.deployKeyValue !== '' || !/已配置/.test(pgSet.after.deployKeyPlaceholder)) {
+      errors.push('Pages 新增 secret 变量未脱敏或未显示「已配置」');
+    } else if (pgSet.after.hasPreviewSite) errors.push('Pages 删除 preview SITE_NAME 未生效');
+    else if (!pgSet.modalDelete) errors.push('Pages 设置删除变量保存时没有出现确认弹窗');
+    else if (pgSet.after.leakNew || pgSet.after.leakReal) errors.push('Pages 设置页面泄露了 secret 真实值');
+    else if (!/已配置/.test(pgSet.after.apiTokenPlaceholder)) errors.push('Pages 原有 secret API_TOKEN 未显示「已配置」占位');
+    else console.log('Pages 项目设置: 正常');
+
     // ===== 移动端 390px：带数据的页面（此前只查了空态页面）=====
     // README 里"手机断点 390px 无整页横向滚动"这条承诺，最容易被表格 / 批量操作条打破；
     // 空态页面没有表格也没有批量条，查了等于没查。
@@ -3414,6 +3511,30 @@ try {
       else if (!pgDepGuard.allDis) errors.push('部署面板的「回滚 / 重试 / 删除」没有过写守卫（editor 可点，点了才 403）');
       else if (pgDepGuard.logsDis === true) errors.push('「日志」是只读入口，不该被置灰');
       else if (pgDepGuard.refreshDis === true) errors.push('「刷新」是只读入口，不该被置灰');
+
+      // 项目设置面板：保存 / 添加 / 删除写按钮必须置灰
+      await evaluate(`document.querySelector('[data-pg-settings="demo-site"]').click()`);
+      let pgSetGuard = null;
+      for (let i = 0; i < 20; i++) {
+        await sleep(250);
+        pgSetGuard = await evaluate(`(() => {
+          const save = document.getElementById('pgs-save');
+          if (!save) return null;
+          const add = document.getElementById('pgs-add');
+          const del = document.querySelector('[data-pgs-del]');
+          return {
+            save: { dis: !!save.disabled, title: save.title || '' },
+            add: add ? { dis: !!add.disabled } : null,
+            del: del ? { dis: !!del.disabled } : null,
+          };
+        })()`);
+        if (pgSetGuard) break;
+      }
+      console.log('editor · Pages 设置面板:', JSON.stringify(pgSetGuard));
+      if (!pgSetGuard) errors.push('editor 打不开 Pages 设置面板（前置失败，断言不可信）');
+      else if (!pgSetGuard.save.dis || !pgSetGuard.add || !pgSetGuard.add.dis || !pgSetGuard.del || !pgSetGuard.del.dis) {
+        errors.push('Pages 设置面板的「保存 / 添加 / 删除」没有过写守卫（editor 可点，点了才 403）');
+      }
     }
 
     await evaluate(`location.hash = '#/cache'`);
