@@ -30,8 +30,8 @@ function validObjectKey(k) {
   return true;
 }
 
-// ---------- R2 桶配置：生命周期规则 / 自定义域 ----------
-// 两者都是 Cloudflare 的**账户级**端点（与 S3 凭据无关，走正常的 API Token）。
+// ---------- R2 桶配置：生命周期规则 / 自定义域 / CORS ----------
+// 都是 Cloudflare 的**账户级**端点（与 S3 凭据无关，走正常的 API Token）。
 // 关键语义：PUT lifecycle 是「整体替换」——提交的数组就是最终状态，少带一条等于删掉一条。
 // 因此服务端不提供"单条增删"接口，前端必须读-改-写整份数组；这里只做结构校验与审计。
 const LIFECYCLE_MAX_RULES = 100;
@@ -39,6 +39,60 @@ const LIFECYCLE_MAX_AGE = 10 * 365 * 86400; // 10 年（秒）
 const ZONE_ID_RE = /^[a-f0-9]{32}$/i;
 const DOMAIN_RE = /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
 const MIN_TLS = new Set(['1.0', '1.1', '1.2', '1.3']);
+// R2 桶 CORS 策略（账户级 API）：每条规则最多 5 种方法；origins 支持 * 或 scheme://host[:port]（最多一个通配符）
+const CORS_METHODS = ['GET', 'PUT', 'POST', 'DELETE', 'HEAD'];
+const CORS_MAX_RULES = 100;
+const CORS_HEADER_RE = /^(?:\*|[A-Za-z0-9!#$%&'*+.^_`|~-]+)$/;
+
+function validCorsOrigin(o) {
+  if (typeof o !== 'string' || !o || o.trim() !== o) return false;
+  if (o === '*') return true;
+  if (!/^https?:\/\//i.test(o)) return false;
+  const rest = o.slice(o.indexOf('://') + 3);
+  if (!rest || /[\s/?#@\\]/.test(rest)) return false;
+  if ((rest.match(/\*/g) || []).length > 1) return false;
+  if (rest.startsWith('[')) {
+    return /^\[[0-9a-f:.]+\](?::\d{1,5})?$/i.test(rest);
+  }
+  const m = /^([a-z0-9*][a-z0-9*.-]*)(?::(\d{1,5}))?$/i.exec(rest);
+  if (!m) return false;
+  if (m[2] && (Number(m[2]) < 1 || Number(m[2]) > 65535)) return false;
+  return true;
+}
+
+function corsProblem(rules) {
+  if (!Array.isArray(rules)) return 'rules 必须是数组';
+  if (rules.length > CORS_MAX_RULES) return `单桶最多 ${CORS_MAX_RULES} 条 CORS 规则`;
+  for (let i = 0; i < rules.length; i++) {
+    const r = rules[i];
+    const at = `第 ${i + 1} 条`;
+    if (!r || typeof r !== 'object' || Array.isArray(r)) return `${at}不是对象`;
+    if (r.id !== undefined && (typeof r.id !== 'string' || !r.id || r.id.length > 128)) return `${at}的 id 非法`;
+    const a = r.allowed;
+    if (!a || typeof a !== 'object' || Array.isArray(a)) return `${at}缺少 allowed`;
+    if (!Array.isArray(a.origins) || !a.origins.length) return `${at}的 allowed.origins 不能为空`;
+    if (!a.origins.every(validCorsOrigin)) {
+      return `${at}的 origin 非法（需为 * 或 scheme://host[:port]，最多一个通配符，不含路径）`;
+    }
+    if (!Array.isArray(a.methods) || !a.methods.length) return `${at}的 allowed.methods 不能为空`;
+    if (!a.methods.every((mt) => CORS_METHODS.includes(mt))) {
+      return `${at}的 method 非法（仅支持 ${CORS_METHODS.join('/')}）`;
+    }
+    if (a.headers !== undefined && (!Array.isArray(a.headers)
+      || a.headers.some((h) => typeof h !== 'string' || !CORS_HEADER_RE.test(h)))) {
+      return `${at}的 allowed.headers 非法`;
+    }
+    if (r.exposeHeaders !== undefined && (!Array.isArray(r.exposeHeaders)
+      || r.exposeHeaders.some((h) => typeof h !== 'string' || !CORS_HEADER_RE.test(h)))) {
+      return `${at}的 exposeHeaders 非法`;
+    }
+    if (r.maxAgeSeconds !== undefined
+      && (!Number.isInteger(r.maxAgeSeconds) || r.maxAgeSeconds < 0 || r.maxAgeSeconds > 86400)) {
+      return `${at}的 maxAgeSeconds 必须是 0–86400 的整数`;
+    }
+  }
+  return null;
+}
 
 /** 校验单个过渡条件（deleteObjectsTransition / storageClassTransitions[] 共用） */
 function transitionProblem(t) {
@@ -167,6 +221,55 @@ async function handleR2Lifecycle(req, res, accId, method, url, user) {
   }
   store.audit({
     action: 'r2-lifecycle-set', ip: clientIp(req), user: user && user.username, accId, bucket, rules: body.rules.length,
+  });
+  return json(res, 200, { ok: true, bucket, rules: body.rules });
+}
+
+/** GET / PUT / DELETE /api/r2/:acc/cors?bucket= */
+async function handleR2Cors(req, res, accId, method, url, user) {
+  const bucket = String(url.searchParams.get('bucket') || '');
+  if (!BUCKET_RE.test(bucket)) return json(res, 400, { error: '桶名格式非法' });
+  if (!['GET', 'PUT', 'DELETE'].includes(method)) {
+    return json(res, 405, { error: '不支持的方法' }, { Allow: 'GET, PUT, DELETE' });
+  }
+  const acct = r2Account(accId);
+  if (acct.error) return json(res, acct.error[0], { error: acct.error[1] });
+  const apiPath = `/accounts/${acct.accountId}/r2/buckets/${bucket}/cors`;
+
+  if (method === 'GET') {
+    try {
+      const r = await cfCall(acct.token, 'GET', apiPath);
+      const rules = r.result && Array.isArray(r.result.rules) ? r.result.rules : [];
+      return json(res, 200, { bucket, rules });
+    } catch (e) {
+      // 未配置 CORS 的桶上游可能回 404——那是"空"，不是故障
+      if (e.status === 404 || e.cfStatus === 404) return json(res, 200, { bucket, rules: [] });
+      return json(res, e.status || 502, { error: e.message });
+    }
+  }
+
+  if (method === 'DELETE') {
+    try {
+      await cfCall(acct.token, 'DELETE', apiPath);
+    } catch (e) {
+      if (!(e.status === 404 || e.cfStatus === 404)) return json(res, e.status || 502, { error: e.message });
+    }
+    store.audit({ action: 'r2-cors-clear', ip: clientIp(req), user: user && user.username, accId, bucket });
+    return json(res, 200, { ok: true, bucket, rules: [] });
+  }
+
+  const body = await readJsonBody(req, 64 * 1024);
+  const problem = corsProblem(body.rules);
+  if (problem) return json(res, 400, { error: `CORS 规则非法：${problem}` });
+  try {
+    await cfCall(acct.token, 'PUT', apiPath, {
+      body: JSON.stringify({ rules: body.rules }), contentType: 'application/json',
+    });
+  } catch (e) {
+    return json(res, e.status || 502, { error: e.message });
+  }
+  store.audit({
+    action: 'r2-cors-set', ip: clientIp(req), user: user && user.username, accId, bucket, rules: body.rules.length,
   });
   return json(res, 200, { ok: true, bucket, rules: body.rules });
 }
@@ -378,6 +481,6 @@ async function streamR2Object(res, accId, bucket, key) {
 
 module.exports = {
   BUCKET_RE, R2_MAX_UPLOAD, R2_DELETE_MAX, KV_DELETE_MAX, R2_TICKET_TTL,
-  validObjectKey, handleR2Lifecycle, handleR2Domains,
+  validObjectKey, handleR2Lifecycle, handleR2Domains, handleR2Cors,
   makeTicket, checkTicket, streamR2Object,
 };

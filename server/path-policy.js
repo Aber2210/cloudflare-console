@@ -35,7 +35,7 @@ const WRITE_AREA_RULES = [
   ['kv', /^\/kv\/[\w-]+\/[\w-]+\/import$/],
   ['kv', /^\/kv\/[\w-]+\/[\w-]+\/delete-batch$/],
   ['r2', /^\/cf\/[\w-]+\/accounts\/[a-f0-9]{32}\/r2(\/|$)/i],
-  ['r2', /^\/r2\/[\w-]+\/(lifecycle|domains|objects|object|multipart)(\/|$)/],
+  ['r2', /^\/r2\/[\w-]+\/(lifecycle|domains|objects|object|multipart|cors)(\/|$)/],
   ['d1', /^\/cf\/[\w-]+\/accounts\/[a-f0-9]{32}\/d1(\/|$)/i],
   ['pages', /^\/cf\/[\w-]+\/accounts\/[a-f0-9]{32}\/pages(\/|$)/i],
 ];

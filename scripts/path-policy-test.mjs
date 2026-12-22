@@ -80,6 +80,7 @@ export function policyCases() {
     ['r2：对象列表', '/r2/acc1/objects', 'r2'],
     ['r2：批量删除（子路径）', '/r2/acc1/objects/batch-delete', 'r2'],
     ['r2：对象复制', '/r2/acc1/object/copy', 'r2'],
+    ['r2：桶 CORS 策略', '/r2/acc1/cors', 'r2'],
     ['d1：账户级', `/cf/acc1/accounts/${Z32}/d1/database`, 'd1'],
     ['pages：账户级', `/cf/acc1/accounts/${Z32}/pages/projects`, 'pages'],
     ['未登记：zones 列表', '/cf/acc1/zones', null],

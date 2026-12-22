@@ -9,7 +9,7 @@ import { layout, setView, epoch, bindRetry } from '../shell.js';
 import { bindSelection } from '../batch.js';
 
 // ==================== 视图：R2 ====================
-import { openR2Lifecycle, openR2Domains } from './r2-dialogs.js';
+import { openR2Lifecycle, openR2Domains, openR2Cors } from './r2-dialogs.js';
 async function viewR2(ctx) {
   layout('#/r2', loadingState());
   try {
@@ -69,6 +69,7 @@ async function viewR2(ctx) {
                 ? `<a class="btn small" href="#/r2/${encodeURIComponent(b.name)}">浏览对象</a>`
                 : `<button class="btn small" disabled title="请先配置 S3 凭据">浏览对象</button>`}
               <button class="btn small" data-r2-lc="${esc(b.name)}">生命周期</button>
+              <button class="btn small" data-r2-cors="${esc(b.name)}">CORS</button>
               <button class="btn small" data-r2-dom="${esc(b.name)}">自定义域</button>
               <button class="btn small danger" data-r2-del="${esc(b.name)}">删除</button>
             </td>
@@ -139,6 +140,10 @@ function bindR2BucketActions({ ctx, acc, local }) {
 
   document.querySelectorAll('[data-r2-lc]').forEach((b) => b.onclick = () => {
     openR2Lifecycle(local.id, b.dataset.r2Lc);
+  });
+
+  document.querySelectorAll('[data-r2-cors]').forEach((b) => b.onclick = () => {
+    openR2Cors(local.id, b.dataset.r2Cors);
   });
 
   document.querySelectorAll('[data-r2-dom]').forEach((b) => b.onclick = () => {

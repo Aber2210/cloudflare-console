@@ -979,6 +979,84 @@ try {
     })()`);
     await sleep(300);
 
+    // ===== R2 桶 CORS：打开弹窗 → 非法 origin 被前端拦住 → 添加 → 服务端读回 → 删除并读回 =====
+    const corsFlow = await evaluate(`(async () => {
+      const waitFor = async (fn, ms = 6000) => {
+        for (let i = 0; i < ms / 150; i++) {
+          const v = fn();
+          if (v) return v;
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        return null;
+      };
+      const t = localStorage.getItem('cf_token');
+      const h = { Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' };
+      const acc = (await (await fetch('/api/accounts', { headers: h })).json()).accounts[0];
+      const url = '/api/r2/' + acc.id + '/cors?bucket=demo-bucket';
+      const readCors = async () => (await (await fetch(url, { headers: h })).json()).rules || [];
+      const btn = document.querySelector('[data-r2-cors="demo-bucket"]');
+      if (!btn) return { err: 'no-cors-button' };
+      btn.click();
+      const body = await waitFor(() => {
+        const d = document.querySelector('.dialog-body');
+        return d && d.textContent.includes('https://app.example.com') ? d : null;
+      });
+      if (!body) return { err: 'dialog-not-shown' };
+      const before = await readCors();
+      document.getElementById('cors-origins').value = 'https://bad.example.com/path';
+      document.getElementById('cors-add').click();
+      await new Promise((r) => setTimeout(r, 300));
+      const badBlocked = (await readCors()).length === before.length;
+      document.getElementById('cors-origins').value = 'https://ui.example.com, https://*.ui.example.org';
+      document.getElementById('cors-m-PUT').checked = true;
+      document.getElementById('cors-headers').value = 'authorization, content-type';
+      document.getElementById('cors-expose').value = 'ETag';
+      document.getElementById('cors-maxage').value = '1200';
+      document.getElementById('cors-add').click();
+      const added = await waitFor(() => {
+        const d = document.querySelector('.dialog-body');
+        const t = d ? d.textContent : '';
+        return t.includes('https://ui.example.com') && t.includes('1200') ? d : null;
+      });
+      if (!added) return { err: 'add-not-reflected', badBlocked };
+      const afterAdd = await readCors();
+      const nw = afterAdd.find((r) => r.allowed && r.allowed.origins && r.allowed.origins.includes('https://ui.example.com'));
+      if (!nw) return { err: 'add-not-persisted', afterAdd };
+      const delBtn = document.querySelector('[data-cors-del="' + afterAdd.indexOf(nw) + '"]');
+      if (!delBtn) return { err: 'no-del-button' };
+      delBtn.click();
+      const ok = await waitFor(() => document.querySelector('[data-modal-ok]'));
+      if (!ok) return { err: 'no-del-confirm' };
+      ok.click();
+      await waitFor(() => {
+        const rows = [...document.querySelectorAll('[data-cors-del]')];
+        const d = document.querySelector('.dialog-body');
+        return rows.length === before.length && d && !d.textContent.includes('https://ui.example.com') ? rows : null;
+      });
+      const afterDel = await readCors();
+      const closeBtn = document.querySelector('[data-dialog-close]');
+      if (closeBtn) closeBtn.click();
+      return {
+        beforeLen: before.length, badBlocked,
+        newOrigins: nw.allowed.origins, methods: nw.allowed.methods, hdrs: nw.allowed.headers,
+        expose: nw.exposeHeaders, maxAge: nw.maxAgeSeconds,
+        afterDelLen: afterDel.length, keptOld: afterDel.some((r) => r.id === 'cors1'),
+      };
+    })()`);
+    console.log('R2 CORS 配置:', JSON.stringify(corsFlow));
+    if (corsFlow.err) errors.push(`R2 CORS 流程中断（${corsFlow.err}）`);
+    else if (!corsFlow.badBlocked) errors.push('非法 CORS origin（带路径）没有被前端拦住');
+    else if (!Array.isArray(corsFlow.newOrigins) || corsFlow.newOrigins.length !== 2
+      || !corsFlow.newOrigins.includes('https://*.ui.example.org')
+      || !Array.isArray(corsFlow.methods) || !corsFlow.methods.includes('PUT')
+      || !Array.isArray(corsFlow.hdrs) || !corsFlow.hdrs.includes('authorization')
+      || !Array.isArray(corsFlow.expose) || !corsFlow.expose.includes('ETag')
+      || corsFlow.maxAge !== 1200) {
+      errors.push(`CORS 规则读回不对（${JSON.stringify(corsFlow)}）`);
+    } else if (corsFlow.afterDelLen !== corsFlow.beforeLen || !corsFlow.keptOld) {
+      errors.push(`删除 CORS 规则后列表不对（${JSON.stringify(corsFlow)}）`);
+    } else console.log('R2 CORS 配置: 正常');
+
     // 再从服务端读一次：落库了才算数（界面刷新只说明前端自己记住了）
     const r2persist = await evaluate(`(async () => {
       const t = localStorage.getItem('cf_token');
@@ -2896,12 +2974,13 @@ try {
     await sleep(1600);
     const r2State = await evaluate(`(() => {
       const pick = (s) => { const el = document.querySelector(s); return el ? { dis: !!el.disabled, title: el.title || '' } : null; };
-      return { create: pick('#r2-create'), del: pick('[data-r2-del]'), creds: pick('#r2-save'), lc: pick('[data-r2-lc]') };
+      return { create: pick('#r2-create'), del: pick('[data-r2-del]'), creds: pick('#r2-save'), lc: pick('[data-r2-lc]'), cors: pick('[data-r2-cors]') };
     })()`);
     console.log('editor · R2 页:', JSON.stringify(r2State));
     if (!r2State.create || !r2State.create.dis) errors.push('editor 未被授权 r2，却仍能点「创建桶」');
     if (r2State.del && !r2State.del.dis) errors.push('editor 未被授权 r2，却仍能点「删除桶」');
     if (!r2State.creds || !r2State.creds.dis) errors.push('editor 仍能改 R2 S3 凭据（该操作不属于任何区域）');
+    if (!r2State.cors || !r2State.cors.dis) errors.push('editor 未被授权 r2，却仍能点「CORS」');
 
     // 弹窗内的写控件也要置灰：openDialog 是独立于 #view 的 DOM，漏挂钩子就会"点进去才 403"
     if (r2State.lc && !r2State.lc.dis) {

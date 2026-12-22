@@ -294,6 +294,16 @@ const R2_DOMAINS = new Map([['demo-bucket', [
   { domain: 'cdn.example.com', zoneId: ZONE_ID, enabled: true, minTLS: '1.2' },
 ]]]);
 const R2_MANAGED = new Set(['demo-bucket']);
+const R2_CORS = new Map([['demo-bucket', [{
+  id: 'cors1',
+  allowed: { origins: ['https://app.example.com'], methods: ['GET', 'HEAD'], headers: ['content-type'] },
+  exposeHeaders: ['Content-Encoding', 'cf-cache-status'],
+  maxAgeSeconds: 3600,
+}]]]);
+const r2CorsOf = (bucket) => {
+  if (!R2_CORS.has(bucket)) R2_CORS.set(bucket, []);
+  return R2_CORS.get(bucket);
+};
 const r2Domains = (bucket) => {
   if (!R2_DOMAINS.has(bucket)) R2_DOMAINS.set(bucket, []);
   return R2_DOMAINS.get(bucket);
@@ -354,6 +364,7 @@ const server = http.createServer((req, res) => {
     [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/pages/projects/[^/]+/domains$`), ['GET', 'POST']],
     [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/pages/projects/[^/]+/domains/[^/]+$`), ['GET', 'PATCH', 'DELETE']],
     [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/r2/buckets$`), ['GET']],
+    [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/r2/buckets/[^/]+/cors$`), ['GET', 'PUT', 'DELETE']],
     [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/rulesets$`), ['GET']],
     [new RegExp(`^/client/v4/zones/${Z32}/rulesets$`), ['GET', 'POST']],
     [new RegExp(`^/client/v4/zones/${Z32}/rulesets/phases/[a-z_]+/entrypoint$`), ['GET', 'PUT']],
@@ -683,6 +694,30 @@ const server = http.createServer((req, res) => {
       success: true,
       result: { buckets: [{ name: 'demo-bucket', creation_date: '2026-10-01T00:00:00Z', location: 'APAC' }] },
     });
+  }
+  const r2Cors = /^\/client\/v4\/accounts\/[a-f0-9]{32}\/r2\/buckets\/([^/]+)\/cors$/.exec(url.pathname);
+  if (r2Cors) {
+    const bucket = decodeURIComponent(r2Cors[1]);
+    if (req.method === 'GET') return send(200, { success: true, result: { rules: r2CorsOf(bucket) } });
+    if (req.method === 'DELETE') {
+      R2_CORS.set(bucket, []);
+      return send(200, { success: true, result: { rules: [] } });
+    }
+    if (req.method === 'PUT') {
+      let raw = '';
+      req.on('data', (c) => { raw += c; });
+      req.on('end', () => {
+        let body = {};
+        try { body = JSON.parse(raw || '{}'); } catch { /* 非法 JSON 按空处理 */ }
+        if (!Array.isArray(body.rules)) {
+          return send(400, { success: false, errors: [{ code: 1000, message: 'rules 必须是数组' }] });
+        }
+        R2_CORS.set(bucket, body.rules);
+        return send(200, { success: true, result: { rules: body.rules } });
+      });
+      return;
+    }
+    return send(405, { success: false, errors: [{ code: 1040, message: 'method not allowed' }] });
   }
   // R2 桶配置：/r2/buckets/<bucket>/lifecycle 与 /r2/buckets/<bucket>/domains/{custom,managed}
   const r2Cfg = /^\/client\/v4\/accounts\/[a-f0-9]{32}\/r2\/buckets\/([^/]+)\/(lifecycle|domains\/(?:custom|managed)(?:\/[^/]+)?)$/

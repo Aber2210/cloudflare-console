@@ -315,8 +315,36 @@ async function checkReadOnly(ctx) {
         record('R2 生命周期返回形状（result.rules 是数组）', Array.isArray(rules) ? 'ok' : 'fail',
           Array.isArray(rules) ? `${rules.length} 条规则` : `result.rules=${typeof rules}`);
       }
+      // CORS：面板读 result.rules[].allowed.{origins,methods,headers} / exposeHeaders / maxAgeSeconds
+      const cors = await api(`/accounts/${ctx.accountId}/r2/buckets/${encodeURIComponent(bucket.name)}/cors`);
+      if (cors.status === 403) record('R2 桶 CORS 策略形状（rules[].allowed）', 'skip', '403');
+      else if (cors.status === 404) record('R2 桶 CORS 策略形状（rules[].allowed）', 'skip', '404：该桶未配置 CORS');
+      else if (cors.status !== 200) record('R2 桶 CORS 策略形状（rules[].allowed）', 'fail', String(cors.status));
+      else {
+        const rules = cors.body && cors.body.result && cors.body.result.rules;
+        if (!Array.isArray(rules)) {
+          record('R2 桶 CORS 策略形状（rules[].allowed）', 'fail', `result.rules=${typeof rules}`);
+        } else if (!rules.length) {
+          record('R2 桶 CORS 策略形状（rules[].allowed）', 'skip', '规则为空，无法验证字段');
+        } else {
+          const okShape = rules.every((r) => r && r.allowed
+            && Array.isArray(r.allowed.origins) && r.allowed.origins.length > 0
+            && r.allowed.origins.every((o) => typeof o === 'string')
+            && Array.isArray(r.allowed.methods) && r.allowed.methods.length > 0
+            && r.allowed.methods.every((m) => typeof m === 'string')
+            && (r.allowed.headers === undefined || (Array.isArray(r.allowed.headers)
+              && r.allowed.headers.every((h) => typeof h === 'string')))
+            && (r.exposeHeaders === undefined || (Array.isArray(r.exposeHeaders)
+              && r.exposeHeaders.every((h) => typeof h === 'string')))
+            && (r.maxAgeSeconds === undefined || (typeof r.maxAgeSeconds === 'number'
+              && r.maxAgeSeconds >= 0 && r.maxAgeSeconds <= 86400)));
+          record('R2 桶 CORS 策略形状（rules[].allowed）', okShape ? 'ok' : 'fail',
+            `${rules.length} 条规则，首条 ${(rules[0].allowed && rules[0].allowed.origins || []).length} 个 origin`);
+        }
+      }
     } else {
       record('R2 生命周期返回形状（result.rules）', 'skip', '没有桶');
+      record('R2 桶 CORS 策略形状（rules[].allowed）', 'skip', '没有桶');
     }
 
     const pages = await api(`/accounts/${ctx.accountId}/pages/projects`);

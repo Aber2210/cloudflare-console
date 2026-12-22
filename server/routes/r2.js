@@ -4,7 +4,7 @@ const {
   clientIp, json, readBody, readJsonBody,
 } = require('./http');
 const {
-  BUCKET_RE, R2_DELETE_MAX, R2_MAX_UPLOAD, R2_TICKET_TTL, handleR2Domains, handleR2Lifecycle, makeTicket, streamR2Object, validObjectKey,
+  BUCKET_RE, R2_DELETE_MAX, R2_MAX_UPLOAD, R2_TICKET_TTL, handleR2Cors, handleR2Domains, handleR2Lifecycle, makeTicket, streamR2Object, validObjectKey,
 } = require('./r2-shared');
 const store = require('../store');
 const s3 = require('../s3');
@@ -58,6 +58,9 @@ async function handle(ctx) {
     // 桶配置：生命周期规则（读 / 整体替换）与自定义域（读 / 加 / 改 / 删）
     m = /^\/r2\/([\w-]+)\/lifecycle$/.exec(p);
     if (m) return handleR2Lifecycle(req, res, m[1], method, url, auth.user);
+
+    m = /^\/r2\/([\w-]+)\/cors$/.exec(p);
+    if (m) return handleR2Cors(req, res, m[1], method, url, auth.user);
 
     m = /^\/r2\/([\w-]+)\/domains$/.exec(p);
     if (m) return handleR2Domains(req, res, m[1], method, url, auth.user);

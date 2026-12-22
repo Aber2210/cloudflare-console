@@ -203,6 +203,10 @@ export async function run() {
       method: 'PUT', headers: ed,
       body: JSON.stringify({ rules: [{ id: 'ed-rule', enabled: true, conditions: { prefix: 'tmp/' }, deleteObjectsTransition: { condition: { type: 'Age', maxAge: 86400 } } }] }),
     });
+    const r2Cors = () => fetch(`${base}/api/r2/${accId}/cors?bucket=demo-bucket`, {
+      method: 'PUT', headers: ed,
+      body: JSON.stringify({ rules: [{ allowed: { origins: ['https://editor.example.com'], methods: ['GET'] } }] }),
+    });
     const d1Create = () => fetch(`${base}/api/cf/${accId}/accounts/${cfAcc}/d1/database`, {
       method: 'POST', headers: ed, body: JSON.stringify({ name: 'ed-db' }),
     });
@@ -215,10 +219,16 @@ export async function run() {
     const kvDeniedBody = await kvDenied.json();
     check('未授予 kv 时同一导入被拒（区域是新加的，默认仍然不给）',
       kvDenied.status === 403 && /kv/.test(kvDeniedBody.error || ''), `${kvDenied.status} ${kvDeniedBody.error}`);
+    const corsDenied = await r2Cors();
+    const corsDeniedBody = await corsDenied.json();
+    check('未授予 r2 时 CORS 写入被拒（区域是新加的，默认仍然不给）',
+      corsDenied.status === 403 && /r2/.test(corsDeniedBody.error || ''), `${corsDenied.status} ${corsDeniedBody.error}`);
 
     await setAreas(['r2']);
     const lcOk = await r2Lifecycle();
     check('R2 桶配置（生命周期）在授予 r2 区域后可用', lcOk.status === 200, String(lcOk.status));
+    const corsOk = await r2Cors();
+    check('R2 桶 CORS 在授予 r2 区域后可用', corsOk.status === 200, String(corsOk.status));
     // 关键边界：r2 区域**不包含** S3 凭据——那把密钥把数据指向哪里，属于账户级信任
     const credsStill = await fetch(`${base}/api/r2/${accId}/creds`, {
       method: 'PUT', headers: ed,

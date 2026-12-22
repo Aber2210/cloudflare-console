@@ -105,6 +105,55 @@ export async function run() {
     const badBucket = await fetch(`${base}/api/r2/${accId}/lifecycle?bucket=INVALID_BUCKET`, { headers: H });
     check('非法桶名被拒（400）', badBucket.status === 400, String(badBucket.status));
 
+    // ---- CORS 策略（PUT 整表替换，origins/methods/headers/maxAge 校验 + 审计）----
+    const corsUrl = `${base}/api/r2/${accId}/cors?bucket=demo-bucket`;
+    const getCors = async () => (await (await fetch(corsUrl, { headers: H })).json());
+    const putCors = (rules) => fetch(corsUrl, { method: 'PUT', headers: H, body: JSON.stringify({ rules }) });
+
+    const cors0 = await getCors();
+    const corsR0 = (cors0.rules || [])[0] || {};
+    check('读到桶上已有的 CORS 规则（origins/methods/headers/exposeHeaders/maxAge）',
+      (cors0.rules || []).length === 1 && corsR0.id === 'cors1'
+        && corsR0.allowed && corsR0.allowed.origins && corsR0.allowed.origins[0] === 'https://app.example.com'
+        && Array.isArray(corsR0.allowed.methods) && corsR0.allowed.methods.includes('GET')
+        && Array.isArray(corsR0.allowed.headers) && corsR0.allowed.headers.includes('content-type')
+        && Array.isArray(corsR0.exposeHeaders) && corsR0.maxAgeSeconds === 3600,
+      JSON.stringify(cors0.rules).slice(0, 220));
+
+    const corsNew = {
+      id: 'cors2',
+      allowed: { origins: ['https://*.example.org', 'http://localhost:3000'], methods: ['GET', 'POST'], headers: ['authorization'] },
+      exposeHeaders: ['cf-cache-status'],
+      maxAgeSeconds: 600,
+    };
+    const putC = await putCors([...cors0.rules, corsNew]);
+    const cors1 = await getCors();
+    check('保存 CORS 策略成功且原有规则未被顶掉（PUT 整体替换语义下最容易丢的就是它）',
+      putC.status === 200 && cors1.rules.length === 2
+        && cors1.rules.some((r) => r.id === 'cors1') && cors1.rules.some((r) => r.id === 'cors2'),
+      JSON.stringify(cors1.rules.map((r) => r && r.id)));
+
+    const badOriginPath = await putCors([{ allowed: { origins: ['https://app.example.com/path'], methods: ['GET'] } }]);
+    const badOriginPathBody = await badOriginPath.json();
+    check('CORS origin 带路径被拒（400，服务端先挡而非等上游）',
+      badOriginPath.status === 400 && /CORS 规则非法/.test(badOriginPathBody.error || ''),
+      `${badOriginPath.status} ${badOriginPathBody.error}`);
+
+    const badOriginStar = await putCors([{ allowed: { origins: ['https://*.a*.example.com'], methods: ['GET'] } }]);
+    check('CORS origin 多个通配符被拒（400）', badOriginStar.status === 400, String(badOriginStar.status));
+
+    const badMethod = await putCors([{ allowed: { origins: ['*'], methods: ['TRACE'] } }]);
+    check('CORS method 不在 GET/PUT/POST/DELETE/HEAD 内被拒（400）', badMethod.status === 400, String(badMethod.status));
+
+    const badAge2 = await putCors([{ allowed: { origins: ['*'], methods: ['GET'] }, maxAgeSeconds: 999999 }]);
+    check('CORS maxAgeSeconds 超出 0–86400 被拒（400）', badAge2.status === 400, String(badAge2.status));
+
+    const delC = await fetch(corsUrl, { method: 'DELETE', headers: H });
+    const corsAfterDel = await getCors();
+    check('清空 CORS 策略成功（读回为空）',
+      delC.status === 200 && (corsAfterDel.rules || []).length === 0,
+      JSON.stringify({ status: delC.status, left: (corsAfterDel.rules || []).length }));
+
     // ---- 自定义域 ----
     const dmUrl = `${base}/api/r2/${accId}/domains?bucket=demo-bucket`;
     const getDm = async () => (await (await fetch(dmUrl, { headers: H })).json());
@@ -179,6 +228,11 @@ export async function run() {
       method: 'POST', headers: vwH, body: JSON.stringify({ domain: 'nope.example.com' }),
     });
     check('只读角色绑定域名被拒（403）', vwAdd.status === 403, String(vwAdd.status));
+    const vwCors = await fetch(corsUrl, {
+      method: 'PUT', headers: vwH,
+      body: JSON.stringify({ rules: [{ allowed: { origins: ['*'], methods: ['GET'] } }] }),
+    });
+    check('只读角色改 CORS 被拒（403）', vwCors.status === 403, String(vwCors.status));
 
     // 域名范围只约束「域名级」资源；R2 桶是账户级资源（README 边界 #4）。
     // 这条断言把现有语义钉住：admin 即使被设了域名范围，账户级配置照旧可用——
@@ -213,7 +267,7 @@ export async function run() {
     const au = await (await fetch(`${base}/api/audit?q=r2-&limit=60`, { headers: H })).json();
     const acts = (au.entries || []).map((e) => e.action);
     check('生命周期与域名的变更都进了审计（通用 /cf/ 代理不会替你记账）',
-      ['r2-lifecycle-set', 'r2-domain-add', 'r2-domain-update', 'r2-domain-del'].every((a) => acts.includes(a)),
+      ['r2-lifecycle-set', 'r2-cors-set', 'r2-cors-clear', 'r2-domain-add', 'r2-domain-update', 'r2-domain-del'].every((a) => acts.includes(a)),
       JSON.stringify(acts.slice(0, 8)));
   }
 

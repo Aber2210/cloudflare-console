@@ -22,7 +22,7 @@ export const AREA_OPTIONS = [
   ['cache', '缓存 / 缓存规则 / 页面规则'],
   ['workers', 'Workers（含版本回滚、路由）'],
   ['kv', 'KV 存储（命名空间 / 键值 / 导入）'],
-  ['r2', 'R2（桶 / 对象 / 生命周期 / 自定义域；不含 S3 凭据）'],
+  ['r2', 'R2（桶 / 对象 / 生命周期 / 自定义域 / CORS；不含 S3 凭据）'],
   ['d1', 'D1 数据库（建库 / 删除 / SQL）'],
   ['pages', 'Pages（建项目 / 触发部署 / 删除）'],
 ];
@@ -120,6 +120,12 @@ export const WRITE_RULES = [
   ['#dm-add', 'r2'],
   ['[data-dm-toggle]', 'r2'],
   ['[data-dm-del]', 'r2'],
+  ['[data-r2-cors]', 'r2'],
+  ['#cors-add', 'r2'],
+  ['#cors-cancel', 'r2'],
+  ['#cors-clear', 'r2'],
+  ['[data-cors-edit]', 'r2'],
+  ['[data-cors-del]', 'r2'],
 
   // ---- D1 ----
   ['#d1-create', 'd1'],

@@ -267,4 +267,203 @@ async function openR2Domains(accId, bucket) {
 }
 
 
-export { openR2Lifecycle, openR2Domains };
+// ==================== CORS 策略 ====================
+const CORS_METHODS = ['GET', 'PUT', 'POST', 'DELETE', 'HEAD'];
+const CORS_HDR_RE = /^(?:\*|[A-Za-z0-9!#$%&'*+.^_`|~-]+)$/;
+
+function corsOriginOk(o) {
+  if (o === '*') return true;
+  if (!/^https?:\/\//i.test(o)) return false;
+  const rest = o.slice(o.indexOf('://') + 3);
+  if (!rest || /[\s/?#@\\]/.test(rest)) return false;
+  if ((rest.match(/\*/g) || []).length > 1) return false;
+  if (rest.startsWith('[')) return /^\[[0-9a-f:.]+\](?::\d{1,5})?$/i.test(rest);
+  const m = /^([a-z0-9*][a-z0-9*.-]*)(?::(\d{1,5}))?$/i.exec(rest);
+  return !!m && !(m[2] && (Number(m[2]) < 1 || Number(m[2]) > 65535));
+}
+
+const corsSplitList = (v) => String(v || '').split(/[\n,]+/).map((x) => x.trim()).filter(Boolean);
+
+/**
+ * 桶 CORS 策略面板。PUT 是**整表替换**：每次提交完整 rules 数组，保留已有规则的 id。
+ * 写入前把普通界面改不了的风险点（origin 格式/方法白名单/maxAge 范围）挡住，服务端同样再校验一次。
+ */
+async function openR2Cors(accId, bucket) {
+  const url = `/r2/${accId}/cors?bucket=${encodeURIComponent(bucket)}`;
+  const dlg = openDialog({
+    title: `CORS 策略 · ${bucket}`, body: loadingState('读取 CORS 策略…'), width: 880,
+  });
+  let rules = [];
+  let editing = null;
+  try {
+    rules = (await api(url)).rules || [];
+  } catch (e) {
+    dlg.setBody(errorBox(e));
+    return;
+  }
+
+  const resetForm = () => {
+    editing = null;
+    const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+    set('cors-origins', ''); set('cors-headers', ''); set('cors-expose', ''); set('cors-maxage', '');
+    CORS_METHODS.forEach((m) => {
+      const el = document.getElementById(`cors-m-${m}`);
+      if (el) el.checked = m === 'GET';
+    });
+    const add = document.getElementById('cors-add');
+    if (add) add.textContent = '添加规则';
+    const cancel = document.getElementById('cors-cancel');
+    if (cancel) cancel.style.display = 'none';
+    const hint = document.getElementById('cors-edit-hint');
+    if (hint) hint.style.display = 'none';
+  };
+
+  async function persist(next, msg) {
+    try {
+      const r = next.length
+        ? await api(url, { method: 'PUT', body: JSON.stringify({ rules: next }) })
+        : await api(url, { method: 'DELETE' });
+      rules = r.rules || next;
+      resetForm();
+      paint();
+      toast(msg);
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }
+
+  function paint() {
+    const rows = rules.map((r, i) => {
+      const a = r.allowed || {};
+      return `<tr>
+        <td class="mono" style="max-width:220px">${esc((a.origins || []).join(', ') || '-')}</td>
+        <td class="mono">${esc((a.methods || []).join(', ') || '-')}</td>
+        <td class="mono" style="max-width:160px">${esc((a.headers || []).join(', ') || '-')}</td>
+        <td class="mono" style="max-width:160px">${esc((r.exposeHeaders || []).join(', ') || '-')}</td>
+        <td class="mono">${r.maxAgeSeconds === undefined ? '-' : esc(String(r.maxAgeSeconds))}</td>
+        <td class="col-actions">
+          <button class="btn small" data-cors-edit="${i}">编辑</button>
+          <button class="btn small danger" data-cors-del="${i}">删除</button>
+        </td>
+      </tr>`;
+    }).join('');
+
+    dlg.setBody(`
+      <p class="hint" style="margin:0 0 12px">
+        浏览器跨域访问桶内对象时返回的 CORS 头。<b>保存是整体替换</b>（Cloudflare 的 PUT 语义）：提交的数组就是最终状态，
+        每次操作都带完整列表提交。origins 填 <code>*</code> 或 <code>scheme://host[:port]</code>（最多一个通配符，不带路径），多条用逗号分隔。
+      </p>
+      <div id="cors-edit-hint" class="banner warn" style="display:none;margin:0 0 10px">
+        正在编辑第 <b id="cors-edit-name"></b> 条规则。保存是<b>原地更新</b>——不会改变规则顺序。
+      </div>
+      ${rules.length ? `<div class="table-wrap"><table>
+        <thead><tr><th>Origins</th><th>Methods</th><th>Headers</th><th>Expose</th><th>Max-Age</th><th class="col-actions">操作</th></tr></thead>
+        <tbody>${rows}</tbody></table></div>
+        <div style="margin:10px 0 0"><button class="btn danger small" id="cors-clear">清空全部 CORS 策略</button></div>`
+        : emptyState('还没有 CORS 规则', '例如允许 https://app.example.com 跨域 GET 桶内对象。')}
+      <div class="inline-form" style="margin-top:14px">
+        <div style="flex:1.6"><label>Origins（逗号分隔）</label>
+          <input id="cors-origins" class="mono" placeholder="https://app.example.com, https://*.example.org" autocomplete="off" /></div>
+        <div style="flex:1.1"><label>Headers（可选，逗号分隔）</label>
+          <input id="cors-headers" class="mono" placeholder="content-type, authorization" autocomplete="off" /></div>
+        <div style="flex:1.1"><label>Expose-Headers（可选）</label>
+          <input id="cors-expose" class="mono" placeholder="ETag, Content-Encoding" autocomplete="off" /></div>
+        <div style="flex:0 0 110px"><label>Max-Age（秒）</label>
+          <input id="cors-maxage" type="number" min="0" max="86400" placeholder="可选" /></div>
+      </div>
+      <div class="inline-form" style="margin-top:8px">
+        <div style="flex:0 0 auto"><label>允许的方法</label>
+          <span style="display:flex;gap:10px;flex-wrap:wrap">${CORS_METHODS.map((m) =>
+            `<label style="display:inline-flex;gap:4px;align-items:center;margin:0"><input type="checkbox" id="cors-m-${m}" ${m === 'GET' ? 'checked' : ''} /> ${m}</label>`).join('')}</span></div>
+        <div style="flex:0"><button class="btn primary" id="cors-add">添加规则</button></div>
+        <div style="flex:0"><button class="btn" id="cors-cancel" style="display:none">取消编辑</button></div>
+      </div>`);
+
+    const clearBtn = document.getElementById('cors-clear');
+    if (clearBtn) clearBtn.onclick = async () => {
+      const ok = await confirmDanger({
+        title: '清空 CORS 策略',
+        message: `将删除桶 <b>${esc(bucket)}</b> 的全部 CORS 规则，浏览器跨域访问将不再返回 CORS 头。`,
+        confirmLabel: '清空',
+      });
+      if (ok) await persist([], 'CORS 策略已清空');
+    };
+
+    const addBtn = document.getElementById('cors-add');
+    if (addBtn) addBtn.onclick = async () => {
+      const origins = corsSplitList(document.getElementById('cors-origins').value);
+      const headers = corsSplitList(document.getElementById('cors-headers').value);
+      const expose = corsSplitList(document.getElementById('cors-expose').value);
+      const methods = CORS_METHODS.filter((m) => {
+        const el = document.getElementById(`cors-m-${m}`);
+        return el && el.checked;
+      });
+      const ageRaw = String(document.getElementById('cors-maxage').value || '').trim();
+      if (!origins.length) return toast('请至少填写一个 Origin', true);
+      const badOrigin = origins.find((o) => !corsOriginOk(o));
+      if (badOrigin) return toast(`Origin 非法：${badOrigin}（需为 * 或 scheme://host[:port]，最多一个通配符，不带路径）`, true);
+      if (!methods.length) return toast('请至少选择一种方法', true);
+      const badHdr = headers.find((h) => !CORS_HDR_RE.test(h)) || expose.find((h) => !CORS_HDR_RE.test(h));
+      if (badHdr) return toast(`Header 名非法：${badHdr}`, true);
+      let maxAgeSeconds;
+      if (ageRaw) {
+        if (!/^\d+$/.test(ageRaw) || Number(ageRaw) > 86400) {
+          return toast('Max-Age 需为 0–86400 的整数（留空表示不设置）', true);
+        }
+        maxAgeSeconds = Number(ageRaw);
+      }
+      const allowed = { origins, methods };
+      if (headers.length) allowed.headers = headers;
+      const rule = { allowed };
+      if (editing !== null && rules[editing] && rules[editing].id) rule.id = rules[editing].id;
+      if (expose.length) rule.exposeHeaders = expose;
+      if (maxAgeSeconds !== undefined) rule.maxAgeSeconds = maxAgeSeconds;
+      addBtn.disabled = true;
+      const next = editing !== null
+        ? rules.map((r, k) => (k === editing ? rule : r))
+        : [...rules, rule];
+      await persist(next, editing !== null ? 'CORS 规则已更新' : 'CORS 规则已添加');
+      addBtn.disabled = false;
+    };
+    const cancelBtn = document.getElementById('cors-cancel');
+    if (cancelBtn) cancelBtn.onclick = resetForm;
+
+    dlg.body.querySelectorAll('[data-cors-edit]').forEach((b) => b.onclick = () => {
+      const i = Number(b.dataset.corsEdit);
+      const r = rules[i];
+      if (!r) return;
+      const a = r.allowed || {};
+      editing = i;
+      document.getElementById('cors-origins').value = (a.origins || []).join(', ');
+      document.getElementById('cors-headers').value = (a.headers || []).join(', ');
+      document.getElementById('cors-expose').value = (r.exposeHeaders || []).join(', ');
+      document.getElementById('cors-maxage').value = r.maxAgeSeconds === undefined ? '' : String(r.maxAgeSeconds);
+      CORS_METHODS.forEach((m) => {
+        const el = document.getElementById(`cors-m-${m}`);
+        if (el) el.checked = (a.methods || []).includes(m);
+      });
+      document.getElementById('cors-edit-name').textContent = String(i + 1);
+      document.getElementById('cors-edit-hint').style.display = '';
+      document.getElementById('cors-add').textContent = '保存修改';
+      document.getElementById('cors-cancel').style.display = '';
+    });
+
+    dlg.body.querySelectorAll('[data-cors-del]').forEach((b) => b.onclick = async () => {
+      const i = Number(b.dataset.corsDel);
+      const r = rules[i];
+      if (!r) return;
+      const ok = await confirmDanger({
+        title: '删除 CORS 规则',
+        message: `将删除 origins 为 <b>${esc(((r.allowed && r.allowed.origins) || []).join(', '))}</b> 的规则；剩余规则会作为完整列表重新提交。`,
+        confirmLabel: '删除',
+      });
+      if (!ok) return;
+      await persist(rules.filter((_, k) => k !== i), 'CORS 规则已删除');
+    });
+  }
+
+  paint();
+}
+
+
+export { openR2Lifecycle, openR2Domains, openR2Cors };
