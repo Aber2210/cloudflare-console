@@ -632,6 +632,117 @@ export async function run() {
         rd: (auRd.entries || []).map((e) => `${e.method} ${e.path}`).slice(0, 3),
         tf: (auTf.entries || []).map((e) => `${e.method} ${e.path}`).slice(0, 3),
       }));
+
+    // ---- WAF 托管规则集（http_request_firewall_managed）：账户目录 + zone execute 规则 ----
+    const CF_MANAGED = 'efb7b8c949ac4650a09736fc376e9aee';
+    const OWASP_MANAGED = '4814384a9e5d4991b9815dcfc25d2f1f';
+    const accBase = `${base}/api/cf/${accId}`;
+    const catalogRes = await fetch(`${accBase}/accounts/${'a'.repeat(32)}/rulesets`, { headers: H });
+    const catalogJson = await catalogRes.json();
+    const catalog = Array.isArray(catalogJson.result) ? catalogJson.result : [];
+    check('账户托管规则集列表可读（kind=managed，含 Cloudflare Managed 与 OWASP）',
+      catalogRes.status === 200 && catalog.length === 2
+        && catalog.some((rs) => rs.id === CF_MANAGED && rs.name === 'Cloudflare Managed Ruleset' && rs.kind === 'managed')
+        && catalog.some((rs) => rs.id === OWASP_MANAGED && rs.name === 'Cloudflare OWASP Core Ruleset' && rs.kind === 'managed'),
+      JSON.stringify(catalog).slice(0, 260));
+
+    const mgUrl = `${cfBase}/rulesets/phases/http_request_firewall_managed/entrypoint`;
+    const mgRules = async () => {
+      const j = await (await fetch(mgUrl, { headers: H })).json();
+      return (j.result && j.result.rules) || [];
+    };
+    const mg0List = await mgRules();
+    const mg0 = mg0List[0] || {};
+    check('读取 zone 托管规则入口（execute 规则含 action_parameters.id/version）',
+      mg0List.length === 1 && mg0.id === 'mg1' && mg0.action === 'execute'
+        && mg0.action_parameters && mg0.action_parameters.id === CF_MANAGED
+        && mg0.action_parameters.version === 'latest'
+        && typeof mg0.expression === 'string' && mg0.enabled === true,
+      JSON.stringify(mg0List).slice(0, 240));
+
+    const mgPatch = await fetch(`${cfBase}/rulesets/rs-mg/rules/mg1`, {
+      method: 'PATCH', headers: H, body: JSON.stringify({
+        action: 'execute',
+        action_parameters: mg0.action_parameters,
+        expression: '(http.request.uri.path contains "/console")',
+        description: '改过的托管规则',
+        enabled: true,
+      }),
+    });
+    const mgAfterPatch = await mgRules();
+    const mg1p = mgAfterPatch[0] || {};
+    check('托管规则编辑：id 不变、action_parameters 保留、表达式/描述就地更新',
+      mgPatch.status === 200 && mgAfterPatch.length === 1 && mg1p.id === 'mg1'
+        && mg1p.description === '改过的托管规则'
+        && mg1p.expression === '(http.request.uri.path contains "/console")'
+        && mg1p.action_parameters && mg1p.action_parameters.id === CF_MANAGED
+        && mg1p.action_parameters.version === 'latest',
+      JSON.stringify(mgAfterPatch).slice(0, 240));
+
+    const mgDeploy = await fetch(`${cfBase}/rulesets/rs-mg/rules`, {
+      method: 'POST', headers: H, body: JSON.stringify({
+        action: 'execute',
+        action_parameters: { id: OWASP_MANAGED, version: 'latest' },
+        expression: '(http.request.uri.path contains "/shop")',
+        description: '部署 OWASP 规则',
+        enabled: true,
+      }),
+    });
+    const mgAfterDeploy = await mgRules();
+    const mgNew = mgAfterDeploy.find((r) => r.description === '部署 OWASP 规则');
+    check('部署托管规则集：POST 追加 execute 规则并保留 action_parameters.id',
+      mgDeploy.status === 200 && mgAfterDeploy.length === 2 && mgAfterDeploy[0].id === 'mg1' && !!mgNew
+        && mgNew.action === 'execute' && mgNew.action_parameters.id === OWASP_MANAGED
+        && mgNew.action_parameters.version === 'latest',
+      JSON.stringify(mgAfterDeploy).slice(0, 260));
+
+    const mgNewId = mgNew ? mgNew.id : 'missing';
+    const mgOff = await fetch(`${cfBase}/rulesets/rs-mg/rules/${encodeURIComponent(mgNewId)}`, {
+      method: 'PATCH', headers: H, body: JSON.stringify({
+        action: 'execute',
+        action_parameters: mgNew && mgNew.action_parameters,
+        expression: mgNew && mgNew.expression,
+        description: mgNew && mgNew.description,
+        enabled: false,
+      }),
+    });
+    const mgAfterOff = (await mgRules()).find((r) => r.id === mgNewId);
+    check('停用托管规则：读回 enabled=false 且 action_parameters.id/version 仍在',
+      mgOff.status === 200 && !!mgAfterOff && mgAfterOff.enabled === false
+        && mgAfterOff.action_parameters && mgAfterOff.action_parameters.id === OWASP_MANAGED
+        && mgAfterOff.action_parameters.version === 'latest',
+      JSON.stringify(mgAfterOff).slice(0, 240));
+
+    const mgDel = await fetch(`${cfBase}/rulesets/rs-mg/rules/${encodeURIComponent(mgNewId)}`, {
+      method: 'DELETE', headers: H,
+    });
+    const mgAfterDel = await mgRules();
+    check('移除托管规则后只剩原有 mg1',
+      mgDel.status === 200 && mgAfterDel.length === 1 && mgAfterDel[0].id === 'mg1',
+      JSON.stringify(mgAfterDel.map((r) => r.id)));
+
+    const mgCreate = await fetch(`${cfBase}/rulesets`, {
+      method: 'POST', headers: H, body: JSON.stringify({
+        name: 'WAF managed rules', kind: 'zone', phase: 'http_request_firewall_managed',
+        rules: [{
+          action: 'execute', action_parameters: { id: CF_MANAGED, version: 'latest' },
+          expression: 'true', description: '新建托管入口首条', enabled: true,
+        }],
+      }),
+    });
+    const mgAfterCreate = await mgRules();
+    check('POST /rulesets 为 http_request_firewall_managed 创建入口并带首条 execute 规则',
+      mgCreate.status === 200 && mgAfterCreate.length === 1
+        && mgAfterCreate[0].description === '新建托管入口首条'
+        && mgAfterCreate[0].action === 'execute'
+        && mgAfterCreate[0].action_parameters.id === CF_MANAGED,
+      JSON.stringify(mgAfterCreate).slice(0, 240));
+
+    const auMg = await (await fetch(`${base}/api/audit?q=rs-mg&limit=40`, { headers: H })).json();
+    check('托管规则集写操作写进审计（PATCH/DELETE）',
+      (auMg.entries || []).some((e) => /^PATCH .*\/rulesets\/rs-mg\/rules\/mg1$/.test(`${e.method} ${e.path}`))
+        && (auMg.entries || []).some((e) => /^DELETE .*\/rulesets\/rs-mg\/rules\/mg2$/.test(`${e.method} ${e.path}`)),
+      JSON.stringify((auMg.entries || []).map((e) => `${e.method} ${e.path}`).slice(0, 5)));
   }
 
 }

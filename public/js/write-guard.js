@@ -172,6 +172,12 @@ export const WRITE_RULES = [
   ['[data-tf-edit]', null],
   ['[data-tf-toggle]', null],
   ['[data-tf-del]', null],
+  // WAF 托管规则集（Rulesets http_request_firewall_managed；写端点未登记写区域，管理员专属）
+  ['#mg-deploy', null],
+  ['#mg-cancel', null],
+  ['[data-mg-edit]', null],
+  ['[data-mg-toggle]', null],
+  ['[data-mg-del]', null],
 
   // ---- 设置页：全局资源（对非管理员本来就不渲染，登记上作为兜底）----
   ['#bk-export', null],

@@ -511,7 +511,7 @@ try {
       ['#/page-rules', [/优先级/, /转发目标 URL/]],
       ['#/rules', [/旧域名跳转/, /https:\/\/example\.com\/legacy/, /博客路径重写/]],
       ['#/tls', [/当前：full/, /始终使用 HTTPS/]],
-      ['#/firewall', [/拦截测试 IP/, /命中即停止/]],
+      ['#/firewall', [/拦截测试 IP/, /命中即停止/, /Cloudflare Managed Ruleset/, /管理后台启用托管规则/]],
       ['#/console', [/通用 API 控制台/]],
       ['#/audit', [/操作审计/, /匹配 \d+ 条/, /导出 CSV/]],
       ['#/alerts', [/还没有告警规则/]],  // 有凭据但没建规则：必须是明确空态而非空白
@@ -2415,6 +2415,128 @@ try {
     } else if (ruFlow.tfRows !== 1) errors.push(`URL 重写规则编辑后条数变了（${ruFlow.tfRows}）`);
     else console.log('重定向 / URL 重写规则管理: 正常');
 
+    // ===== WAF 托管规则集：编辑 / 部署 OWASP / 停用 / 移除 =====
+    await evaluate(`location.hash = '#/firewall'`);
+    await sleep(1800);
+    const mgFlow = await evaluate(`(async () => {
+      const waitFor = async (fn, ms = 6000) => {
+        for (let i = 0; i < ms / 150; i++) {
+          const v = fn();
+          if (v) return v;
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        return null;
+      };
+      const t = localStorage.getItem('cf_token');
+      const zid = 'c'.repeat(32);
+      const acc = (await (await fetch('/api/accounts', { headers: { Authorization: 'Bearer ' + t } })).json()).accounts[0];
+      const apiBase = '/api/cf/' + acc.id + '/zones/' + zid;
+      const readMg = async () => {
+        const j = await (await fetch(apiBase + '/rulesets/phases/http_request_firewall_managed/entrypoint',
+          { headers: { Authorization: 'Bearer ' + t } })).json();
+        return (j.result && j.result.rules) || [];
+      };
+      const CF = 'efb7b8c949ac4650a09736fc376e9aee';
+      const OWASP = '4814384a9e5d4991b9815dcfc25d2f1f';
+      const editBtn = await waitFor(() => document.querySelector('[data-mg-edit="mg1"]'));
+      if (!editBtn) return { err: 'no-mg-rule' };
+      const rows0 = document.querySelectorAll('[data-mg-edit]').length;
+      const catOptions = [...document.querySelectorAll('#mg-ruleset option')].map((o) => o.value);
+      const catHint = (document.getElementById('mg-cat-hint') || {}).textContent || '';
+      editBtn.click();
+      await new Promise((r) => setTimeout(r, 200));
+      const prefill = {
+        expr: document.getElementById('mg-expr').value,
+        desc: document.getElementById('mg-desc').value,
+        selected: document.getElementById('mg-ruleset').value,
+        selDisabled: document.getElementById('mg-ruleset').disabled,
+        saving: document.getElementById('mg-deploy').textContent,
+        hint: document.getElementById('mg-edit-hint').style.display !== 'none',
+      };
+      document.getElementById('mg-expr').value = '(http.request.uri.path contains "/ui-admin")';
+      document.getElementById('mg-desc').value = 'UI 改过的托管规则';
+      document.getElementById('mg-deploy').click();
+      const saved = await waitFor(() => {
+        const b = document.querySelector('[data-mg-edit="mg1"]');
+        const row = b && b.closest('tr');
+        return row && row.textContent.includes('UI 改过的托管规则') && !document.getElementById('mg-deploy').disabled ? row : null;
+      });
+      if (!saved) return { err: 'edit-not-reflected', prefill, catOptions };
+      const afterEdit = await readMg();
+      const r1 = afterEdit.find((r) => r.id === 'mg1');
+      document.getElementById('mg-ruleset').value = OWASP;
+      document.getElementById('mg-expr').value = '(http.request.uri.path contains "/ui-shop")';
+      document.getElementById('mg-desc').value = 'UI 部署 OWASP';
+      document.getElementById('mg-deploy').click();
+      const added = await waitFor(() => {
+        const rows = [...document.querySelectorAll('[data-mg-edit]')];
+        return rows.length === rows0 + 1 && !document.getElementById('mg-deploy').disabled ? rows : null;
+      });
+      if (!added) return { err: 'deploy-not-reflected', prefill, afterEdit };
+      const afterDeploy = await readMg();
+      const nw = afterDeploy.find((r) => r.description === 'UI 部署 OWASP');
+      if (!nw) return { err: 'new-rule-missing', afterDeploy };
+      const tgl = document.querySelector('[data-mg-toggle="' + nw.id + '"]');
+      if (!tgl) return { err: 'no-toggle' };
+      tgl.click();
+      const offBtn = await waitFor(() => {
+        const b = document.querySelector('[data-mg-toggle="' + nw.id + '"]');
+        return b && b.dataset.on === 'false' ? b : null;
+      });
+      const afterToggle = await readMg();
+      const nwOff = afterToggle.find((r) => r.id === nw.id);
+      const del = document.querySelector('[data-mg-del="' + nw.id + '"]');
+      if (!del) return { err: 'no-del' };
+      del.click();
+      const ok = await waitFor(() => document.querySelector('[data-modal-ok]'));
+      if (!ok) return { err: 'no-confirm' };
+      ok.click();
+      const back = await waitFor(() => {
+        const rows = [...document.querySelectorAll('[data-mg-edit]')];
+        return rows.length === rows0 && !document.querySelector('[data-modal-ok]') ? rows : null;
+      });
+      const final = await readMg();
+      return {
+        rows0, catOptions, catHint, prefill,
+        edited: r1 && {
+          desc: r1.description, expr: r1.expression,
+          apId: r1.action_parameters && r1.action_parameters.id,
+          apVer: r1.action_parameters && r1.action_parameters.version,
+        },
+        added: {
+          id: nw.id, action: nw.action,
+          apId: nw.action_parameters && nw.action_parameters.id,
+          apVer: nw.action_parameters && nw.action_parameters.version,
+        },
+        toggledOff: !!(nwOff && nwOff.enabled === false && nwOff.action_parameters
+          && nwOff.action_parameters.id === OWASP && nwOff.action_parameters.version === 'latest'),
+        back: !!back,
+        left: final.map((r) => r.id),
+      };
+    })()`);
+    console.log('WAF 托管规则集管理:', JSON.stringify(mgFlow));
+    if (mgFlow.err) errors.push(`WAF 托管规则集流程中断（${mgFlow.err}）`);
+    else if (!mgFlow.catOptions.includes('efb7b8c949ac4650a09736fc376e9aee')
+      || !mgFlow.catOptions.includes('4814384a9e5d4991b9815dcfc25d2f1f')
+      || !/2 个托管规则集/.test(mgFlow.catHint)) {
+      errors.push(`托管规则集目录未正确渲染（${JSON.stringify({ opts: mgFlow.catOptions, hint: mgFlow.catHint })}）`);
+    } else if (mgFlow.prefill.expr !== '(http.request.uri.path contains "/admin")'
+      || mgFlow.prefill.desc !== '管理后台启用托管规则'
+      || mgFlow.prefill.selected !== 'efb7b8c949ac4650a09736fc376e9aee'
+      || !mgFlow.prefill.selDisabled || mgFlow.prefill.saving !== '保存修改' || !mgFlow.prefill.hint) {
+      errors.push(`托管规则编辑没有正确回填（${JSON.stringify(mgFlow.prefill)}）`);
+    } else if (!mgFlow.edited || mgFlow.edited.desc !== 'UI 改过的托管规则'
+      || mgFlow.edited.expr !== '(http.request.uri.path contains "/ui-admin")'
+      || mgFlow.edited.apId !== 'efb7b8c949ac4650a09736fc376e9aee' || mgFlow.edited.apVer !== 'latest') {
+      errors.push(`托管规则编辑读回不对（${JSON.stringify(mgFlow.edited)}）`);
+    } else if (mgFlow.added.action !== 'execute'
+      || mgFlow.added.apId !== '4814384a9e5d4991b9815dcfc25d2f1f' || mgFlow.added.apVer !== 'latest') {
+      errors.push(`部署托管规则读回不对（${JSON.stringify(mgFlow.added)}）`);
+    } else if (!mgFlow.toggledOff) errors.push('停用托管规则后接口读回 enabled=false 或 action_parameters 丢失');
+    else if (!mgFlow.back || mgFlow.left.length !== 1 || mgFlow.left[0] !== 'mg1') {
+      errors.push(`移除托管规则后列表不对（${JSON.stringify(mgFlow.left)}）`);
+    } else console.log('WAF 托管规则集管理: 正常');
+
     // ===== Email 路由：规则就地编辑 + 停用/启用 =====
     await evaluate(`location.hash = '#/email'`);
     await sleep(1800);
@@ -2876,7 +2998,7 @@ try {
     else if (!tlsEd.toggle || !tlsEd.toggle.dis) errors.push('editor 未被授权修改设置，却仍能点开关');
     else if (tlsEd.age && !tlsEd.age.dis) errors.push('editor 未被授权修改设置，HSTS max_age 输入框却可编辑');
 
-    // 防火墙页：速率限制/防火墙规则是卡片局部重绘后渲染的，必须同样被写守卫置灰
+    // 防火墙页：速率限制/防火墙规则/托管规则集是卡片局部重绘后渲染的，必须同样被写守卫置灰
     await evaluate(`location.hash = '#/firewall'`);
     let fwEd = null;
     for (let i = 0; i < 32; i++) {
@@ -2884,12 +3006,15 @@ try {
       fwEd = await evaluate(`(() => {
         const pick = (el) => el ? { dis: !!el.disabled, locked: el.classList.contains('is-locked'), title: el.title || '' } : null;
         const add = document.getElementById('rl-add');
-        if (!add) return null;
+        if (!add || !document.querySelector('[data-mg-edit]')) return null;
         return {
           rlAdd: pick(add),
           rlEdit: pick(document.querySelector('[data-rl-edit]')),
           rlToggle: pick(document.querySelector('[data-rl-toggle]')),
           fwAdd: pick(document.getElementById('f-add')),
+          mgDeploy: pick(document.getElementById('mg-deploy')),
+          mgEdit: pick(document.querySelector('[data-mg-edit]')),
+          mgToggle: pick(document.querySelector('[data-mg-toggle]')),
         };
       })()`);
       if (fwEd) break;
@@ -2900,6 +3025,9 @@ try {
     else if (!fwEd.rlEdit || !fwEd.rlEdit.dis) errors.push('editor 未被授权修改规则，限流「编辑」按钮却可点');
     else if (!fwEd.rlToggle || !fwEd.rlToggle.dis) errors.push('editor 未被授权修改规则，限流启停按钮却可点');
     else if (!fwEd.fwAdd || !fwEd.fwAdd.dis) errors.push('editor 未被授权修改规则，防火墙「添加规则」却可点');
+    else if (!fwEd.mgDeploy || !fwEd.mgDeploy.dis) errors.push('editor 未被授权修改规则，托管规则集「部署规则」却可点');
+    else if (!fwEd.mgEdit || !fwEd.mgEdit.dis) errors.push('editor 未被授权修改规则，托管规则集「编辑」按钮却可点');
+    else if (!fwEd.mgToggle || !fwEd.mgToggle.dis) errors.push('editor 未被授权修改规则，托管规则集启停按钮却可点');
 
     // 重定向 / URL 重写页：Rulesets 写端点不属于任何可写区域（管理员专属），静态与动态按钮都要置灰
     await evaluate(`location.hash = '#/rules'`);

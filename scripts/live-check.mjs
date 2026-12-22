@@ -217,6 +217,44 @@ async function checkReadOnly(ctx) {
     }
   }
 
+  // WAF 托管规则集：账户目录（kind=managed）与 zone 托管入口 execute 规则
+  if (ctx.accountId) {
+    const mgList = await api(`/accounts/${ctx.accountId}/rulesets`);
+    if (mgList.status === 403) {
+      record('WAF 托管规则集目录可读（GET /accounts/:id/rulesets）', 'skip', '403（令牌无该权限）');
+    } else if (mgList.status !== 200) {
+      record('WAF 托管规则集目录可读（GET /accounts/:id/rulesets）', 'fail', String(mgList.status));
+    } else {
+      const arr = mgList.body && mgList.body.result;
+      const managed = Array.isArray(arr) ? arr.filter((rs) => rs && rs.kind === 'managed') : [];
+      const shapeOk = Array.isArray(arr)
+        && managed.every((rs) => typeof rs.id === 'string' && typeof rs.name === 'string');
+      record('WAF 托管规则集目录形状（managed 项含 id/name）',
+        shapeOk ? 'ok' : 'fail',
+        `${Array.isArray(arr) ? arr.length : '?'} 项，其中 managed ${managed.length} 个`);
+    }
+  }
+  const mgEp = await api(`/zones/${zone.id}/rulesets/phases/http_request_firewall_managed/entrypoint`);
+  if (mgEp.status === 403) {
+    record('zone 托管规则入口可读（http_request_firewall_managed）', 'skip', '403（令牌无该权限）');
+  } else if (mgEp.status === 404) {
+    record('zone 托管规则入口可读（http_request_firewall_managed）', 'skip', '404：尚未部署托管规则集');
+  } else if (mgEp.status !== 200) {
+    record('zone 托管规则入口可读（http_request_firewall_managed）', 'fail', String(mgEp.status));
+  } else {
+    const rr = (mgEp.body && mgEp.body.result) || {};
+    const list = Array.isArray(rr.rules) ? rr.rules : null;
+    const r0 = list && list[0];
+    const ap = r0 && r0.action_parameters;
+    const okShape = !!rr.id && Array.isArray(list)
+      && (!r0 || (r0.action === 'execute' && ap && typeof ap.id === 'string' && /^[a-f0-9]{32}$/i.test(ap.id)
+        && typeof r0.expression === 'string'
+        && (r0.enabled === undefined || typeof r0.enabled === 'boolean')));
+    record('zone 托管规则形状（execute + action_parameters.id）',
+      okShape ? 'ok' : 'fail',
+      `${list ? list.length : '?'} 条${r0 ? `，action=${r0.action}，id=${ap && ap.id ? `${String(ap.id).slice(0, 8)}…` : '?'}` : '（空规则集）'}`);
+  }
+
   if (ctx.accountId) {
     const kv = await api(`/accounts/${ctx.accountId}/storage/kv/namespaces?per_page=5`);
     record('KV 命名空间可读', kv.status === 200 ? 'ok' : 'fail', String(kv.status));

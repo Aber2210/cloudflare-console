@@ -172,7 +172,34 @@ const RULESETS = new Map([
     description: '博客路径重写',
     enabled: true,
   }]],
+  ['rs-mg', [{
+    id: 'mg1',
+    action: 'execute',
+    action_parameters: { id: 'efb7b8c949ac4650a09736fc376e9aee', version: 'latest' },
+    expression: '(http.request.uri.path contains "/admin")',
+    description: '管理后台启用托管规则',
+    enabled: true,
+  }]],
 ]);
+// 账户级 WAF 托管规则集目录（GET /accounts/:cfAcc/rulesets）
+const MANAGED_RULESETS = [
+  {
+    id: 'efb7b8c949ac4650a09736fc376e9aee',
+    name: 'Cloudflare Managed Ruleset',
+    description: 'Cloudflare 维护的托管 WAF 规则集',
+    kind: 'managed',
+    phase: 'http_request_firewall_managed',
+    version: 'latest',
+  },
+  {
+    id: '4814384a9e5d4991b9815dcfc25d2f1f',
+    name: 'Cloudflare OWASP Core Ruleset',
+    description: 'OWASP 核心规则集',
+    kind: 'managed',
+    phase: 'http_request_firewall_managed',
+    version: 'latest',
+  },
+];
 // phase → 规则集 id / 规则 id 前缀（POST /rulesets 建入口规则集时用）
 const RU_PHASE = {
   http_request_cache_settings: 'rs-cache',
@@ -180,9 +207,11 @@ const RU_PHASE = {
   http_ratelimit: 'rs-rl',
   http_request_dynamic_redirect: 'rs-rd',
   http_request_transform: 'rs-tf',
+  http_request_firewall_managed: 'rs-mg',
 };
 const rulePrefix = (rsid) => (
-  rsid === 'rs-rl' ? 'rl' : rsid === 'rs-fw' ? 'fw' : rsid === 'rs-rd' ? 'rd' : rsid === 'rs-tf' ? 'tf' : 'cr'
+  rsid === 'rs-rl' ? 'rl' : rsid === 'rs-fw' ? 'fw' : rsid === 'rs-rd' ? 'rd'
+    : rsid === 'rs-tf' ? 'tf' : rsid === 'rs-mg' ? 'mg' : 'cr'
 );
 const rulesOf = (rsId) => {
   if (!RULESETS.has(rsId)) RULESETS.set(rsId, []);
@@ -325,6 +354,10 @@ const server = http.createServer((req, res) => {
     [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/pages/projects/[^/]+/domains$`), ['GET', 'POST']],
     [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/pages/projects/[^/]+/domains/[^/]+$`), ['GET', 'PATCH', 'DELETE']],
     [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/r2/buckets$`), ['GET']],
+    [new RegExp(`^/client/v4/accounts/[a-f0-9]{32}/rulesets$`), ['GET']],
+    [new RegExp(`^/client/v4/zones/${Z32}/rulesets$`), ['GET', 'POST']],
+    [new RegExp(`^/client/v4/zones/${Z32}/rulesets/phases/[a-z_]+/entrypoint$`), ['GET', 'PUT']],
+    [new RegExp(`^/client/v4/zones/${Z32}/rulesets/[^/]+/rules(?:/[^/]+)?$`), ['GET', 'POST', 'PATCH', 'DELETE']],
   ];
   for (const [re, allowed] of METHOD_RULES) {
     if (!re.test(url.pathname)) continue;
@@ -1097,6 +1130,12 @@ const server = http.createServer((req, res) => {
   }
   if (/\/zones\/[a-f0-9]{32}\/rulesets\/phases\/http_request_transform\/entrypoint$/.test(url.pathname)) {
     return send(200, { success: true, result: { id: 'rs-tf', phase: 'http_request_transform', rules: rulesOf('rs-tf') } });
+  }
+  if (/\/zones\/[a-f0-9]{32}\/rulesets\/phases\/http_request_firewall_managed\/entrypoint$/.test(url.pathname)) {
+    return send(200, { success: true, result: { id: 'rs-mg', phase: 'http_request_firewall_managed', rules: rulesOf('rs-mg') } });
+  }
+  if (/^\/client\/v4\/accounts\/[a-f0-9]{32}\/rulesets$/.test(url.pathname) && req.method === 'GET') {
+    return send(200, { success: true, result: MANAGED_RULESETS, result_info: { page: 1, per_page: 20, count: MANAGED_RULESETS.length, total_count: MANAGED_RULESETS.length } });
   }
   {
     const m = /^\/client\/v4\/zones\/[a-f0-9]{32}\/rulesets$/.exec(url.pathname);
