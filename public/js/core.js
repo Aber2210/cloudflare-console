@@ -185,6 +185,101 @@ async function downloadAuthedFile(url, filename, okMessage) {
   toast(okMessage);
 }
 
+/**
+ * 流式下载带鉴权文件（KV 导出等大文件）：
+ *  - 支持 File System Access API（Chromium/Edge 且安全上下文）时边读响应流边写盘，内存不随文件增长；
+ *  - 不支持时（如无头浏览器/旧浏览器）按流分块读取后组装 Blob，仍然不再把整个响应读成一个字符串；
+ * 可选 countLines 统计 NDJSON 行数（导出提示用）。返回 { bytes, lines, mode }；用户取消保存返回 null。
+ */
+async function downloadStreamFile(url, filename, { countLines = false, logoutOn401 = true } = {}) {
+  const headers = {};
+  if (state.token) headers.Authorization = `Bearer ${state.token}`;
+  let resp;
+  try {
+    resp = await fetch(url, { headers });
+  } catch (e) {
+    if (e && e.name === 'AbortError') throw e;
+    throw new ApiError(0, '网络请求失败，请检查服务是否在线');
+  }
+  if (resp.status === 401 && logoutOn401) {
+    hardLogout('会话已失效，请重新登录');
+    throw new ApiError(401, '会话已失效');
+  }
+  if (!resp.ok) {
+    let data = null;
+    const ct = resp.headers.get('content-type') || '';
+    try { data = ct.includes('json') ? await resp.json() : await resp.text(); } catch { data = null; }
+    if (resp.status === 409 && data && data.code === 'MUST_CHANGE_PASSWORD') {
+      state.mustChangePassword = true;
+      if (location.hash !== '#/settings') location.hash = '#/settings';
+      toast(data.error || '请先修改初始密码后再使用其他功能', true);
+      throw new ApiError(409, data.error || '请先修改初始密码后再使用其他功能', data);
+    }
+    throw new ApiError(resp.status, pickErrorMessage(data, resp.status), data);
+  }
+
+  let bytes = 0;
+  let lines = 0;
+  const note = (chunk) => {
+    bytes += chunk.byteLength;
+    if (countLines) {
+      for (let i = 0; i < chunk.byteLength; i++) if (chunk[i] === 10) lines += 1;
+    }
+  };
+  const reader = resp.body && resp.body.getReader ? resp.body.getReader() : null;
+
+  if (reader && typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function') {
+    let handle = null;
+    try {
+      handle = await window.showSaveFilePicker({ suggestedName: filename });
+    } catch (e) {
+      if (e && e.name === 'AbortError') {
+        try { await reader.cancel(); } catch { /* ignore */ }
+        return null; // 用户取消保存
+      }
+      handle = null; // 策略/环境不允许时退回流式 Blob 下载
+    }
+    if (handle) {
+      const writable = await handle.createWritable();
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength) note(value);
+          await writable.write(value);
+        }
+        await writable.close();
+      } catch (e) {
+        try { await writable.abort(); } catch { /* ignore */ }
+        throw e;
+      }
+      return { bytes, lines, mode: 'fs' };
+    }
+  }
+
+  const parts = [];
+  if (reader) {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength) { note(value); parts.push(value); }
+    }
+  } else {
+    const buf = new Uint8Array(await resp.arrayBuffer());
+    if (buf.byteLength) { note(buf); parts.push(buf); }
+  }
+  const blob = new Blob(parts, { type: resp.headers.get('content-type') || 'application/octet-stream' });
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(objUrl), 2000);
+  return { bytes, lines, mode: 'blob' };
+}
+
 export {
   versionShort, setNavigate, setRerender, rerender, go, state, isViewer, isAdmin, canWrite,
   writableAreasText, writeAreasList, applyWriteGuards, setWriteAreas, $app, esc, fmtTime,
@@ -193,6 +288,6 @@ export {
   emptyState, loadingState, errorBox, confirmDanger, askText, openDialog,
   askNewZone, askScope, askChoice, askCfAccount, ZONE_PATTERN_RE, MAX_ZONE_PATTERNS, askZones,
   AUDIT_LABELS, auditLabel, logWindowText, auditSummary, pagination,
-  toLocalInput, fromLocalInput, fmtInterval, fmtElapsed, downloadAuthedFile,
+  toLocalInput, fromLocalInput, fmtInterval, fmtElapsed, downloadAuthedFile, downloadStreamFile,
   renderLogin, NAV_GROUPS, accountPicker, recoveryBanner,
 };

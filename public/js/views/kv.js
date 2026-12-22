@@ -13,6 +13,7 @@ import {
   loadingState,
   errorBox,
   confirmDanger,
+  downloadStreamFile,
 } from '../core.js';
 import { layout, setView, epoch, bindRetry } from '../shell.js';
 import { bindSelection } from '../batch.js';
@@ -57,28 +58,29 @@ async function viewKv(ctx) {
       } catch (e) { toast(e.message, true); }
     };
 
-    document.querySelectorAll('[data-kv-export]').forEach((b) => b.onclick = () => {
-      // 走服务端一次性流式导出：上千个 key 时浏览器不必自己攒字符串，也不占用写限流
+    document.querySelectorAll('[data-kv-export]').forEach((b) => b.onclick = async () => {
+      // 走服务端流式 NDJSON 导出 + 前端流式下载：
+      //  - 支持 File System Access API 时边收边写盘；否则按流分块组装 Blob（不再 res.text() 整串复制）
+      //  - 下载要带 Authorization，不能直接点链接；logoutOn401:false 表示导出 401 只提示不踢登录
       const nsId = b.dataset.kvExport;
-      const a = document.createElement('a');
-      // 下载要带 Authorization，所以不能让浏览器直接点链接：用 fetch + blob
+      const oldText = b.textContent;
       b.disabled = true;
       b.textContent = '导出中…';
-      api(`/kv/${state.accountId}/${nsId}/export?max=2000`, { logoutOn401: false })
-        .then((text) => {
-          const lines = String(text).split('\n').filter(Boolean);
-          const blob = new Blob([text], { type: 'application/x-ndjson' });
-          const href = URL.createObjectURL(blob);
-          a.href = href;
-          a.download = `kv-${b.dataset.kvTitle || nsId}.ndjson`;
-          document.body.appendChild(a);
-          a.click();
-          a.remove();
-          setTimeout(() => URL.revokeObjectURL(href), 2000);
-          toast(`已导出 ${lines.length} 条${lines.length >= 2000 ? '（达到 2000 条上限，可用 ?max= 调整）' : ''}`);
-        })
-        .catch((e) => toast(e.message, true))
-        .finally(() => { b.disabled = false; b.textContent = '导出'; });
+      try {
+        const r = await downloadStreamFile(
+          `/api/kv/${state.accountId}/${nsId}/export?max=2000`,
+          `kv-${b.dataset.kvTitle || nsId}.ndjson`,
+          { countLines: true, logoutOn401: false }
+        );
+        if (r) {
+          toast(`已导出 ${r.lines} 条${r.lines >= 2000 ? '（达到 2000 条上限，可用 ?max= 调整）' : ''}`);
+        }
+      } catch (e) {
+        toast(e.message, true);
+      } finally {
+        b.disabled = false;
+        b.textContent = oldText || '导出';
+      }
     });
 
     document.querySelectorAll('[data-kv-import]').forEach((b) => b.onclick = () => {
