@@ -36,7 +36,8 @@ import { viewTls } from './js/views/tls.js';
 import { viewFirewall } from './js/views/firewall.js';
 import { viewRules } from './js/views/rules.js';
 import { viewTransform } from './js/views/transform.js';
-import { viewD1, viewPages } from './js/views/devtools.js';
+import { viewD1 } from './js/views/d1.js';
+import { viewPages } from './js/views/pages.js';
 import { viewConsole } from './js/views/console.js';
 import { viewEmail } from './js/views/email.js';
 

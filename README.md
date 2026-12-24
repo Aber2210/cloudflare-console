@@ -119,7 +119,7 @@ Account · Cloudflare Pages: Edit         Account · Account Settings: Read（�
   ├─ js/shell.js  外壳：侧栏/顶栏布局 · 渲染世代号 · 重试绑定（core ← shell ← views ← app，单向）
   ├─ js/lib/     基础设施分模块：core-base（状态/API/格式化/Toast）· dialogs（弹窗/确认/域名选择）· audit-format（审计标签/摘要/分页）
   ├─ js/core.js  公共基础设施组装层（再导出 lib/* + 登录页/导航/下载等辅助）
-  ├─ js/views/   按域页面模块：dashboard / accounts / dns / cache(+cache-page-rules) / tls / firewall(+firewall-rules / firewall-ratelimit / firewall-managed) / workers / kv / r2(+r2-dialogs) / zones / email / console / settings(+settings-users/settings-backup) / audit / alerts / devtools
+  ├─ js/views/   按域页面模块：dashboard / accounts / dns / cache(+cache-page-rules) / tls / firewall(+firewall-rules / firewall-ratelimit / firewall-managed) / workers / kv / r2(+r2-dialogs) / zones / email / console / settings(+settings-users/settings-backup) / audit / alerts / d1 / pages(+pages-domains / pages-deployments / pages-settings)
   ├─ app.js      入口模块（`<script type="module">`，156 行）：路由表与启动引导，按域 import 视图
   └─ js/dns-tools.js  BIND/CSV 解析（普通脚本挂到 window.DNSTools，同一份代码可被 Node 单测复用）
   │  Authorization: Bearer <HMAC 会话令牌>
