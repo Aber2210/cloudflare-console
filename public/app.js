@@ -32,7 +32,8 @@ import { viewDashboard, viewOverview, viewAnalytics } from './js/views/dashboard
 import { viewAccounts } from './js/views/accounts.js';
 import { viewDns } from './js/views/dns.js';
 import { viewCache, viewCacheRules, viewPageRules } from './js/views/cache.js';
-import { viewTls, viewFirewall } from './js/views/tls-firewall.js';
+import { viewTls } from './js/views/tls.js';
+import { viewFirewall } from './js/views/firewall.js';
 import { viewRules } from './js/views/rules.js';
 import { viewTransform } from './js/views/transform.js';
 import { viewD1, viewPages } from './js/views/devtools.js';
